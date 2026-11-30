@@ -1,6 +1,7 @@
 """Core database operations for sightings."""
 
 import os
+import time
 from datetime import datetime
 
 import psycopg2
@@ -21,9 +22,28 @@ class SightingsDatabase:
         # Tables already created in Neon, this is now a no-op
         pass
 
+    # Connection attempts before giving up, and the base backoff between them.
+    # Modal containers occasionally hit a transient network blip on startup
+    # (e.g. "Network is unreachable" for every address Neon resolves to), which
+    # otherwise fails a whole scheduled run over a single dropped connect.
+    CONNECT_ATTEMPTS = 3
+    CONNECT_BACKOFF_SECONDS = 2.0
+
     def _get_connection(self):
-        """Get a database connection."""
-        return psycopg2.connect(self.db_url)
+        """Get a database connection, retrying briefly on transient connect errors."""
+        for attempt in range(1, self.CONNECT_ATTEMPTS + 1):
+            try:
+                return psycopg2.connect(self.db_url, connect_timeout=10)
+            except psycopg2.OperationalError as e:
+                if attempt == self.CONNECT_ATTEMPTS:
+                    raise
+                delay = self.CONNECT_BACKOFF_SECONDS * attempt
+                print(
+                    f"⚠️ DB connect failed (attempt {attempt}/{self.CONNECT_ATTEMPTS}), "
+                    f"retrying in {delay:.0f}s: {str(e).splitlines()[0]}"
+                )
+                time.sleep(delay)
+        raise AssertionError("unreachable")
 
     # Arbitrary, fixed key identifying the global "Bluesky batch posting" lock.
     # Any worker that wants to post the sightings queue must hold this lock, which
