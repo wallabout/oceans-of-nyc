@@ -44,3 +44,31 @@ export function allSightings(vehicles: any[]): any[] {
     return (v.sightings || []).map((s: any) => ({ ...s, vin: v.vin, primary_plate: plate }));
   });
 }
+
+/**
+ * Whether each of the latest `n` reported sightings was a first sighting,
+ * oldest first. Drives the "new Oceans in the last 100" strip.
+ */
+export function recentFinds(sightings: HuntSighting[], n = 100): boolean[] {
+  return [...sightings].sort(reportedOrder).slice(-n).map(isFirstSighting);
+}
+
+/** The trailing window behind ◎p; must match sightings_export. */
+export const OCEAN_POINTS_WINDOW = 400;
+
+/**
+ * What the next first sighting would earn right now: 1 ÷ the first-sighting
+ * rate over the latest 400 sightings, the same formula sightings_export uses.
+ * Returns Infinity when the window holds no first sightings, and null when
+ * there are no sightings at all.
+ */
+export function nextOceanPoints(sightings: HuntSighting[]): number | null {
+  const window = recentFinds(sightings, OCEAN_POINTS_WINDOW);
+  if (window.length === 0) return null;
+  const finds = window.filter(Boolean).length;
+  return finds === 0 ? Infinity : window.length / finds;
+}
+
+export function formatOceanPoints(op: number): string {
+  return Number.isFinite(op) ? op.toFixed(1) : `${OCEAN_POINTS_WINDOW}+`;
+}

@@ -1,7 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import { loadOceans } from '../lib/oceansData';
-import { huntStatus, allSightings } from '../lib/hunt';
+import { huntStatus, allSightings, recentFinds, nextOceanPoints, formatOceanPoints } from '../lib/hunt';
 
 // The grid itself is drawn client-side, so without this the static HTML
 // carries no indexable text at all. The intro and the counts below are
@@ -14,9 +14,15 @@ const totalSightings = data.vehicles
   .reduce((sum: number, v: any) => sum + (v.sightings?.length || 0), 0)
   .toLocaleString('en-US');
 
-// Rendered at build time, then refreshed (with a relative "3 days ago") once
-// the grid's copy of oceans.json arrives.
-const hunt = huntStatus(allSightings(data.vehicles));
+// The hunt box: what the next new Ocean is worth in ◎p, how many of the last
+// 100 sightings were new Oceans, and the latest find. Rendered at build time,
+// then refreshed (with a relative "3 days ago") once the grid's copy of
+// oceans.json arrives.
+const everySighting = allSightings(data.vehicles);
+const hunt = huntStatus(everySighting);
+const recent = recentFinds(everySighting);
+const recentCount = recent.filter(Boolean).length;
+const nextOP = nextOceanPoints(everySighting);
 const huntLastDate = hunt.last
   ? new Date(hunt.last.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' })
   : '';
@@ -70,16 +76,23 @@ const jsonLd = {
       </p>
       <div class="home-hero__bar" role="presentation"><span data-stat-bar style={`width: ${percent}%`}></span></div>
       <p class="home-hero__sightings"><span data-stat="sightings">{totalSightings}</span> sightings and counting</p>
-      <div class:list={['hunt-box', { 'hunt-box--fresh': hunt.last && hunt.count === 0 }]} id="huntBox" hidden={!hunt.last}>
-        <p class="hunt-box__eyebrow"><span class="hunt-box__pulse" aria-hidden="true"></span><span id="huntEyebrow">{hunt.count === 0 ? 'Just found' : 'On the hunt'}</span></p>
-        <p class="hunt-box__count" id="huntCount">
-          {hunt.count === 0
-            ? 'The latest sighting was a brand-new Ocean'
-            : <Fragment><strong>{hunt.count.toLocaleString('en-US')}</strong> {hunt.count === 1 ? 'sighting' : 'sightings'} since the last new Ocean</Fragment>}
+      <div class:list={['hunt-box', { 'hunt-box--fresh': hunt.last && hunt.count === 0 }]} id="huntBox" hidden={nextOP == null}>
+        <p class="hunt-box__eyebrow"><span class="hunt-box__pulse" aria-hidden="true"></span>Next new Ocean is worth</p>
+        <p class="hunt-box__value">
+          <strong id="huntOP">{nextOP != null ? formatOceanPoints(nextOP) : ''}</strong>
+          <a href="/p/ocean-points" title="What are Ocean Points?">◎p</a>
+        </p>
+        <div class="hunt-strip" id="huntStrip" aria-hidden="true">
+          {recent.map(find => <span class:list={[{ find }]}></span>)}
+        </div>
+        <p class="hunt-box__recent" id="huntRecent">
+          {recentCount === 0
+            ? `No new Oceans yet in the last ${recent.length} sightings`
+            : <Fragment><strong>{recentCount}</strong> new {recentCount === 1 ? 'Ocean' : 'Oceans'} in the last {recent.length} sightings</Fragment>}
         </p>
         {hunt.last && (
           <p class="hunt-box__last" id="huntLast">
-            Last new find: <a href={`/ocean/${hunt.last.vin}`}>{hunt.last.primary_plate}</a>{hunt.last.contributor && ` by ${hunt.last.contributor}`} · <span id="huntWhen">{huntLastDate}</span>
+            {hunt.count === 0 ? 'Just found: ' : 'Last new find: '}<a href={`/ocean/${hunt.last.vin}`}>{hunt.last.primary_plate}</a>{hunt.last.contributor && ` by ${hunt.last.contributor}`} · <span>{huntLastDate}</span>
           </p>
         )}
       </div>
@@ -109,36 +122,44 @@ const jsonLd = {
   <div class="grid" id="grid"></div>
 
   <script>
-    import { huntStatus, allSightings } from '../lib/hunt';
+    import { huntStatus, allSightings, recentFinds, nextOceanPoints, formatOceanPoints } from '../lib/hunt';
     import { formatDuration } from '../lib/feedCard';
 
     // Keep the masthead's hunt box current with the data the grid just loaded.
     function renderHunt(vehicles) {
       const box = document.getElementById('huntBox');
       if (!box) return;
-      const { count, last } = huntStatus(allSightings(vehicles));
-      if (!last) { box.hidden = true; return; }
+      const sightings = allSightings(vehicles);
+      const op = nextOceanPoints(sightings);
+      if (op == null) { box.hidden = true; return; }
       box.hidden = false;
-      box.classList.toggle('hunt-box--fresh', count === 0);
-      document.getElementById('huntEyebrow').textContent = count === 0 ? 'Just found' : 'On the hunt';
-      const countEl = document.getElementById('huntCount');
-      if (count === 0) {
-        countEl.textContent = 'The latest sighting was a brand-new Ocean';
+      const { count, last } = huntStatus(sightings);
+      box.classList.toggle('hunt-box--fresh', !!last && count === 0);
+      document.getElementById('huntOP').textContent = formatOceanPoints(op);
+
+      const recent = recentFinds(sightings);
+      document.getElementById('huntStrip').replaceChildren(...recent.map(find => {
+        const tick = document.createElement('span');
+        if (find) tick.className = 'find';
+        return tick;
+      }));
+      const finds = recent.filter(Boolean).length;
+      const recentEl = document.getElementById('huntRecent');
+      if (finds === 0) {
+        recentEl.textContent = `No new Oceans yet in the last ${recent.length} sightings`;
       } else {
-        countEl.innerHTML = '';
         const strong = document.createElement('strong');
-        strong.textContent = count.toLocaleString('en-US');
-        countEl.append(strong, ` ${count === 1 ? 'sighting' : 'sightings'} since the last new Ocean`);
+        strong.textContent = String(finds);
+        recentEl.replaceChildren(strong, ` new ${finds === 1 ? 'Ocean' : 'Oceans'} in the last ${recent.length} sightings`);
       }
+
       const lastEl = document.getElementById('huntLast');
-      if (lastEl) {
+      if (lastEl && last) {
         const link = document.createElement('a');
         link.href = `/ocean/${last.vin}`;
         link.textContent = last.primary_plate;
-        const when = document.createElement('span');
-        when.id = 'huntWhen';
-        when.textContent = `${formatDuration(Date.now() - new Date(last.timestamp).getTime())} ago`;
-        lastEl.replaceChildren('Last new find: ', link, last.contributor ? ` by ${last.contributor} · ` : ' · ', when);
+        const when = `${formatDuration(Date.now() - new Date(last.timestamp).getTime())} ago`;
+        lastEl.replaceChildren(count === 0 ? 'Just found: ' : 'Last new find: ', link, last.contributor ? ` by ${last.contributor} · ${when}` : ` · ${when}`);
       }
     }
 
@@ -370,9 +391,9 @@ const jsonLd = {
     font-variant-numeric: tabular-nums;
   }
 
-  /* The hunt box: how long the current search for a new Ocean has run. Framed
-     as a build-up to the next find, so it climbs quietly and lights up when
-     the newest sighting is itself a first. */
+  /* The hunt box: what the next new Ocean is worth and how often they've
+     turned up lately. Framed as a build-up to the next find; it lights up
+     when the newest sighting is itself a first. */
   .hunt-box {
     margin-top: var(--space-4);
     padding: var(--space-3) var(--space-4);
@@ -414,27 +435,69 @@ const jsonLd = {
     .hunt-box__pulse { animation: none; }
   }
 
-  .hunt-box__count {
+  .hunt-box__value {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
     margin-top: var(--space-1);
-    font-size: 14px;
+  }
+
+  .hunt-box__value strong {
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: white;
+  }
+
+  .hunt-box__value a {
+    font-size: 16px;
+    font-weight: 600;
+    color: #f07c2a;
+    text-decoration: none;
+  }
+
+  .hunt-box__value a:hover {
+    text-decoration: underline;
+  }
+
+  /* The last 100 sightings, oldest to newest: one tick each, new Oceans lit. */
+  .hunt-strip {
+    display: flex;
+    gap: 1px;
+    height: 14px;
+    margin: var(--space-2) 0 var(--space-1);
+    align-items: flex-end;
+  }
+
+  .hunt-strip span {
+    flex: 1;
+    height: 6px;
+    border-radius: 1px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .hunt-strip span.find {
+    height: 100%;
+    background: #f07c2a;
+  }
+
+  .hunt-box--fresh .hunt-strip span:last-child {
+    box-shadow: 0 0 6px 1px rgba(240, 124, 42, 0.9);
+  }
+
+  .hunt-box__recent {
+    font-size: 13px;
     color: rgba(255, 255, 255, 0.75);
   }
 
-  .hunt-box__count strong {
-    font-size: 20px;
-    font-weight: 600;
+  .hunt-box__recent strong {
     color: white;
-    letter-spacing: -0.01em;
   }
 
   .hunt-box--fresh {
     border-color: #f07c2a;
     background: rgba(240, 124, 42, 0.18);
-  }
-
-  .hunt-box--fresh .hunt-box__count {
-    color: white;
-    font-weight: 600;
   }
 
   .hunt-box__last {
