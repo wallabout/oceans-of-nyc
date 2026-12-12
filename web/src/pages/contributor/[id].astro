@@ -1,6 +1,7 @@
 ---
 import Layout from '../../layouts/Layout.astro';
 import { loadOceans } from '../../lib/oceansData';
+import { huntStatus } from '../../lib/hunt';
 
 export async function getStaticPaths() {
   const data = await loadOceans();
@@ -48,6 +49,12 @@ const firstSightingTs = sightings.length > 0
       new Date(s.timestamp).getTime() < new Date(earliest).getTime() ? s.timestamp : earliest,
       sightings[0].timestamp)
   : null;
+
+// How far into their current hunt for a new Ocean this contributor is.
+const hunt = huntStatus(sightings);
+const huntLastDate = hunt.last
+  ? new Date(hunt.last.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/New_York' })
+  : '';
 
 const BOROUGH_COLORS: Record<string, string> = {
   'Manhattan': '#5ab5a0',
@@ -135,6 +142,25 @@ function fmtSightingSince(ts: string) {
         <div class="stat-card">
           <div class="stat-card__value">{totalOPs.toFixed(1)}</div>
           <div class="stat-card__label">Ocean Points (◎p)</div>
+        </div>
+        <div class:list={['stat-card', 'stat-card--hunt', { 'stat-card--fresh': hunt.last && hunt.count === 0 }]}>
+          {hunt.last && hunt.count === 0 ? (
+            <Fragment>
+              <div class="stat-card__value">New!</div>
+              <div class="stat-card__label">Latest Sighting Was a Find</div>
+              <div class="stat-card__note"><a href={`/ocean/${hunt.last.vin}`}>{hunt.last.primary_plate}</a> · {huntLastDate}</div>
+            </Fragment>
+          ) : (
+            <Fragment>
+              <div class="stat-card__value">{hunt.count.toLocaleString()}</div>
+              <div class="stat-card__label">{hunt.last ? 'Since Last New Ocean' : 'On the Hunt'}</div>
+              <div class="stat-card__note">
+                {hunt.last
+                  ? <Fragment>Last find: <a href={`/ocean/${hunt.last.vin}`}>{hunt.last.primary_plate}</a> · {huntLastDate}</Fragment>
+                  : 'First find still out there'}
+              </div>
+            </Fragment>
+          )}
         </div>
       </div>
     )}
@@ -359,7 +385,7 @@ function fmtSightingSince(ts: string) {
 
   .headline-stats {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 12px;
     margin-top: 24px;
   }
@@ -380,6 +406,33 @@ function fmtSightingSince(ts: string) {
     line-height: 1.1;
   }
 
+  /* The current hunt for a new Ocean: warm orange so it reads as anticipation,
+     brighter when the latest sighting was itself a find. */
+  .stat-card--hunt {
+    background: #fff7f0;
+    border-color: #f6c9a6;
+  }
+
+  .stat-card--hunt .stat-card__value {
+    color: #d9661a;
+  }
+
+  .stat-card--fresh {
+    background: #ffeddd;
+    border-color: #f07c2a;
+  }
+
+  .stat-card__note {
+    margin-top: 4px;
+    font-size: 11px;
+    color: #888;
+  }
+
+  .stat-card__note a {
+    color: inherit;
+    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  }
+
   .stat-card__label {
     margin-top: 4px;
     font-size: 11px;
@@ -387,6 +440,10 @@ function fmtSightingSince(ts: string) {
     letter-spacing: 0.5px;
     color: #666;
     font-weight: 600;
+  }
+
+  @media (max-width: 640px) {
+    .headline-stats { grid-template-columns: repeat(2, 1fr); }
   }
 
   @media (max-width: 540px) {

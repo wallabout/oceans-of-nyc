@@ -29,6 +29,7 @@ import Layout from '../layouts/Layout.astro';
             <th class="sortable" data-col="firstSightings">First Sightings</th>
             <th class="sortable" data-col="ops">◎p <a href="/p/ocean-points" title="What are Ocean Points?" class="op-info-icon">i</a></th>
             <th class="sortable" data-col="opsEfficiency" title="Ocean Point Efficiency is ◎p / sightings and gives an indication of the contributor's skill or luck in getting first sightings">◎pE</th>
+            <th class="sortable" data-col="sinceLastFind" title="Sightings since this contributor's most recent first sighting. Every one is another shot at a new Ocean.">Since Last Find</th>
             <th class="sortable" data-col="firstSightingAt">First Sighting</th>
             <th class="sortable" data-col="topBoroughPct">Top Borough</th>
           </tr>
@@ -40,6 +41,8 @@ import Layout from '../layouts/Layout.astro';
   </main>
 
   <script>
+    import { huntStatus } from '../lib/hunt';
+
     let allSightings = [];
     let sortCol = 'totalSightings';
     let sortDir = 'desc';
@@ -50,7 +53,7 @@ import Layout from '../layouts/Layout.astro';
       const sightings = [];
       for (const v of vehicles) {
         for (const s of v.sightings || []) {
-          sightings.push({ date: new Date(s.timestamp), contributor: s.contributor || 'Unknown', contributorId: s.contributor_id ?? null, borough: s.borough, isFirstSighting: s.vehicle_sighting_index === 1, oceanPoints: s.ocean_points || 0 });
+          sightings.push({ date: new Date(s.timestamp), contributor: s.contributor || 'Unknown', contributorId: s.contributor_id ?? null, borough: s.borough, isFirstSighting: s.vehicle_sighting_index === 1, oceanPoints: s.ocean_points || 0, timestamp: s.timestamp, vehicle_sighting_index: s.vehicle_sighting_index, global_sighting_index: s.global_sighting_index });
         }
       }
       return sightings;
@@ -73,12 +76,13 @@ import Layout from '../layouts/Layout.astro';
     function buildRows(sightings) {
       const byContributor = {};
       for (const s of sightings) {
-        if (!byContributor[s.contributor]) byContributor[s.contributor] = { name: s.contributor, contributorId: s.contributorId, firstSightingAt: s.date, ops: 0, opsEfficiency: 0, firstSightings: 0, totalSightings: 0, boroughCounts: {} };
+        if (!byContributor[s.contributor]) byContributor[s.contributor] = { name: s.contributor, contributorId: s.contributorId, firstSightingAt: s.date, ops: 0, opsEfficiency: 0, firstSightings: 0, totalSightings: 0, boroughCounts: {}, sightings: [] };
         const c = byContributor[s.contributor];
         if (s.date < c.firstSightingAt) c.firstSightingAt = s.date;
         c.ops += s.oceanPoints;
         if (s.isFirstSighting) c.firstSightings++;
         c.totalSightings++;
+        c.sightings.push(s);
         const borough = s.borough || 'Unknown';
         c.boroughCounts[borough] = (c.boroughCounts[borough] || 0) + 1;
       }
@@ -90,13 +94,19 @@ import Layout from '../layouts/Layout.astro';
         c.topBorough = topBorough;
         c.topBoroughPct = c.totalSightings > 0 ? (topCount / c.totalSightings) * 100 : 0;
         c.opsEfficiency = c.totalSightings > 0 ? c.ops / c.totalSightings : 0;
+        // Null when there's no find in view yet; those rows sort last either way.
+        const hunt = huntStatus(c.sightings);
+        c.sinceLastFind = hunt.last ? hunt.count : null;
+        delete c.sightings;
       }
       return Object.values(byContributor);
     }
 
     function renderRows() {
       const sorted = [...rows].sort((a, b) => {
-        const diff = b[sortCol] - a[sortCol];
+        const av = a[sortCol], bv = b[sortCol];
+        if (av == null || bv == null) return (av == null ? 1 : 0) - (bv == null ? 1 : 0);
+        const diff = bv - av;
         return sortDir === 'desc' ? diff : -diff;
       });
       const escapeHTML = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -117,10 +127,15 @@ import Layout from '../layouts/Layout.astro';
         const nameCell = c.contributorId != null
           ? `<a class="contributor-link" href="/contributor/${c.contributorId}">${escapeHTML(c.name)}</a>`
           : escapeHTML(c.name);
+        const sinceLastFindCell = c.sinceLastFind == null
+          ? '<span class="hunt-none" title="No new Ocean in this view yet">—</span>'
+          : c.sinceLastFind === 0
+            ? '<span class="hunt-fresh" title="Their latest sighting was a new Ocean">Just found!</span>'
+            : c.sinceLastFind.toLocaleString();
         const topBoroughCell = c.topBorough
           ? `${escapeHTML(c.topBorough)} <span class="top-borough-pct">${c.topBoroughPct.toFixed(0)}%</span>`
           : '—';
-        tr.innerHTML = `<td>${i + 1}</td><td>${nameCell}</td><td class="bar-cell" style="--pct:${totalPct}%">${c.totalSightings.toLocaleString()}</td><td class="bar-cell" style="--pct:${firstPct}%">${c.firstSightings.toLocaleString()}</td><td class="bar-cell" style="--pct:${opsPct}%">${c.ops.toFixed(1)}</td><td class="bar-cell" style="--pct:${opsEffPct}%">${c.opsEfficiency.toFixed(2)}</td><td>${firstSightingDate}</td><td>${topBoroughCell}</td>`;
+        tr.innerHTML = `<td>${i + 1}</td><td>${nameCell}</td><td class="bar-cell" style="--pct:${totalPct}%">${c.totalSightings.toLocaleString()}</td><td class="bar-cell" style="--pct:${firstPct}%">${c.firstSightings.toLocaleString()}</td><td class="bar-cell" style="--pct:${opsPct}%">${c.ops.toFixed(1)}</td><td class="bar-cell" style="--pct:${opsEffPct}%">${c.opsEfficiency.toFixed(2)}</td><td>${sinceLastFindCell}</td><td>${firstSightingDate}</td><td>${topBoroughCell}</td>`;
         tbody.appendChild(tr);
       });
       document.querySelectorAll('#contributorsTable .sortable').forEach((th: HTMLElement) => {
@@ -300,11 +315,22 @@ import Layout from '../layouts/Layout.astro';
   :global(.stats-table td:nth-child(4)),
   :global(.stats-table td:nth-child(5)),
   :global(.stats-table td:nth-child(6)),
+  :global(.stats-table td:nth-child(7)),
   :global(.stats-table th:nth-child(3)),
   :global(.stats-table th:nth-child(4)),
   :global(.stats-table th:nth-child(5)),
-  :global(.stats-table th:nth-child(6)) {
+  :global(.stats-table th:nth-child(6)),
+  :global(.stats-table th:nth-child(7)) {
     text-align: right;
+  }
+
+  :global(.stats-table .hunt-fresh) {
+    color: #d9661a;
+    font-weight: 600;
+  }
+
+  :global(.stats-table .hunt-none) {
+    color: rgba(0, 0, 0, 0.3);
   }
 
   :global(.stats-table .top-borough-pct) {

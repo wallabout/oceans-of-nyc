@@ -1,6 +1,7 @@
 ---
 import Layout from '../layouts/Layout.astro';
 import { loadOceans } from '../lib/oceansData';
+import { huntStatus, allSightings, recentFinds, nextOceanPoints, formatOceanPoints } from '../lib/hunt';
 
 // The grid itself is drawn client-side, so without this the static HTML
 // carries no indexable text at all. The intro and the counts below are
@@ -12,6 +13,19 @@ const percent = ((data.sighted / data.total) * 100).toFixed(1);
 const totalSightings = data.vehicles
   .reduce((sum: number, v: any) => sum + (v.sightings?.length || 0), 0)
   .toLocaleString('en-US');
+
+// The hunt box: what the next new Ocean is worth in ◎p, how many of the last
+// 100 sightings were new Oceans, and the latest find. Rendered at build time,
+// then refreshed (with a relative "3 days ago") once the grid's copy of
+// oceans.json arrives.
+const everySighting = allSightings(data.vehicles);
+const hunt = huntStatus(everySighting);
+const recent = recentFinds(everySighting);
+const recentCount = recent.filter(Boolean).length;
+const nextOP = nextOceanPoints(everySighting);
+const huntLastDate = hunt.last
+  ? new Date(hunt.last.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' })
+  : '';
 
 const description = `Oceans of NYC is a community scavenger hunt to photograph every Fisker Ocean driving in New York City. ${sighted} of ${total} Fisker Oceans found so far across ${totalSightings} sightings in Manhattan, Brooklyn, Queens, the Bronx and Staten Island.`;
 
@@ -62,6 +76,26 @@ const jsonLd = {
       </p>
       <div class="home-hero__bar" role="presentation"><span data-stat-bar style={`width: ${percent}%`}></span></div>
       <p class="home-hero__sightings"><span data-stat="sightings">{totalSightings}</span> sightings and counting</p>
+      <div class:list={['hunt-box', { 'hunt-box--fresh': hunt.last && hunt.count === 0 }]} id="huntBox" hidden={nextOP == null}>
+        <p class="hunt-box__eyebrow"><span class="hunt-box__pulse" aria-hidden="true"></span>Next new Ocean is worth</p>
+        <p class="hunt-box__value">
+          <strong id="huntOP">{nextOP != null ? formatOceanPoints(nextOP) : ''}</strong>
+          <a href="/p/ocean-points" title="What are Ocean Points?">◎p</a>
+        </p>
+        <div class="hunt-strip" id="huntStrip" aria-hidden="true">
+          {recent.map(find => <span class:list={[{ find }]}></span>)}
+        </div>
+        <p class="hunt-box__recent" id="huntRecent">
+          {recentCount === 0
+            ? `No new Oceans yet in the last ${recent.length} sightings`
+            : <Fragment><strong>{recentCount}</strong> new {recentCount === 1 ? 'Ocean' : 'Oceans'} in the last {recent.length} sightings</Fragment>}
+        </p>
+        {hunt.last && (
+          <p class="hunt-box__last" id="huntLast">
+            {hunt.count === 0 ? 'Just found: ' : 'Last new find: '}<a href={`/ocean/${hunt.last.vin}`}>{hunt.last.primary_plate}</a>{hunt.last.contributor && ` by ${hunt.last.contributor}`} · <span>{huntLastDate}</span>
+          </p>
+        )}
+      </div>
     </div>
   </header>
 
@@ -88,6 +122,47 @@ const jsonLd = {
   <div class="grid" id="grid"></div>
 
   <script>
+    import { huntStatus, allSightings, recentFinds, nextOceanPoints, formatOceanPoints } from '../lib/hunt';
+    import { formatDuration } from '../lib/feedCard';
+
+    // Keep the masthead's hunt box current with the data the grid just loaded.
+    function renderHunt(vehicles) {
+      const box = document.getElementById('huntBox');
+      if (!box) return;
+      const sightings = allSightings(vehicles);
+      const op = nextOceanPoints(sightings);
+      if (op == null) { box.hidden = true; return; }
+      box.hidden = false;
+      const { count, last } = huntStatus(sightings);
+      box.classList.toggle('hunt-box--fresh', !!last && count === 0);
+      document.getElementById('huntOP').textContent = formatOceanPoints(op);
+
+      const recent = recentFinds(sightings);
+      document.getElementById('huntStrip').replaceChildren(...recent.map(find => {
+        const tick = document.createElement('span');
+        if (find) tick.className = 'find';
+        return tick;
+      }));
+      const finds = recent.filter(Boolean).length;
+      const recentEl = document.getElementById('huntRecent');
+      if (finds === 0) {
+        recentEl.textContent = `No new Oceans yet in the last ${recent.length} sightings`;
+      } else {
+        const strong = document.createElement('strong');
+        strong.textContent = String(finds);
+        recentEl.replaceChildren(strong, ` new ${finds === 1 ? 'Ocean' : 'Oceans'} in the last ${recent.length} sightings`);
+      }
+
+      const lastEl = document.getElementById('huntLast');
+      if (lastEl && last) {
+        const link = document.createElement('a');
+        link.href = `/ocean/${last.vin}`;
+        link.textContent = last.primary_plate;
+        const when = `${formatDuration(Date.now() - new Date(last.timestamp).getTime())} ago`;
+        lastEl.replaceChildren(count === 0 ? 'Just found: ' : 'Last new find: ', link, last.contributor ? ` by ${last.contributor} · ${when}` : ` · ${when}`);
+      }
+    }
+
     function getViewURL() {
       const params = new URLSearchParams();
       const status = document.getElementById('filterStatus').value;
@@ -135,6 +210,7 @@ const jsonLd = {
       .then(r => r.json())
       .then(data => {
         document.getElementById('loading').style.display = 'none';
+        renderHunt(data.vehicles);
         maxReportedOn = data.vehicles.reduce((max: string, v: any) =>
           v.license_plates.reduce((m: string, p: any) => p.most_recently_reported_on > m ? p.most_recently_reported_on : m, max), '');
 
@@ -313,6 +389,133 @@ const jsonLd = {
     font-size: 12px;
     color: rgba(255, 255, 255, 0.5);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* The hunt box: what the next new Ocean is worth and how often they've
+     turned up lately. Framed as a build-up to the next find; it lights up
+     when the newest sighting is itself a first. */
+  .hunt-box {
+    margin-top: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid rgba(240, 124, 42, 0.35);
+    border-radius: var(--radius-lg);
+    background: rgba(240, 124, 42, 0.08);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hunt-box[hidden] {
+    display: none;
+  }
+
+  .hunt-box__eyebrow {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #f07c2a;
+  }
+
+  .hunt-box__pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f07c2a;
+    animation: hunt-pulse 2s ease-out infinite;
+  }
+
+  @keyframes hunt-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(240, 124, 42, 0.6); }
+    70%, 100% { box-shadow: 0 0 0 7px rgba(240, 124, 42, 0); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .hunt-box__pulse { animation: none; }
+  }
+
+  .hunt-box__value {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-top: var(--space-1);
+  }
+
+  .hunt-box__value strong {
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: white;
+  }
+
+  .hunt-box__value a {
+    font-size: 16px;
+    font-weight: 600;
+    color: #f07c2a;
+    text-decoration: none;
+  }
+
+  .hunt-box__value a:hover {
+    text-decoration: underline;
+  }
+
+  /* The last 100 sightings, oldest to newest: one tick each, new Oceans lit. */
+  .hunt-strip {
+    display: flex;
+    gap: 1px;
+    height: 14px;
+    margin: var(--space-2) 0 var(--space-1);
+    align-items: flex-end;
+  }
+
+  .hunt-strip span {
+    flex: 1;
+    height: 6px;
+    border-radius: 1px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .hunt-strip span.find {
+    height: 100%;
+    background: #f07c2a;
+  }
+
+  .hunt-box--fresh .hunt-strip span:last-child {
+    box-shadow: 0 0 6px 1px rgba(240, 124, 42, 0.9);
+  }
+
+  .hunt-box__recent {
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.75);
+  }
+
+  .hunt-box__recent strong {
+    color: white;
+  }
+
+  .hunt-box--fresh {
+    border-color: #f07c2a;
+    background: rgba(240, 124, 42, 0.18);
+  }
+
+  .hunt-box__last {
+    margin-top: var(--space-1);
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  .hunt-box__last a {
+    color: white;
+    font-family: var(--font-mono);
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 255, 255, 0.35);
+    text-underline-offset: 2px;
+  }
+
+  .hunt-box__last a:hover {
+    text-decoration-color: white;
   }
 
   /* The masthead scrolls away and the filter bar pins under the nav, rather
