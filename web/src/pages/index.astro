@@ -10,6 +10,7 @@ const data = await loadOceans();
 const sighted = data.sighted.toLocaleString('en-US');
 const total = data.total.toLocaleString('en-US');
 const percent = ((data.sighted / data.total) * 100).toFixed(1);
+const remaining = Math.max(0, data.total - data.sighted).toLocaleString('en-US');
 const totalSightings = data.vehicles
   .reduce((sum: number, v: any) => sum + (v.sightings?.length || 0), 0)
   .toLocaleString('en-US');
@@ -69,33 +70,38 @@ const jsonLd = {
         We're photographing every one. <a href="/p/what-is-oceans-of-nyc">How it works&nbsp;→</a>
       </p>
     </div>
-    <div class="home-hero__progress">
-      <p class="home-hero__count">
-        <span><strong data-stat="sighted">{sighted}</strong> of <span data-stat="total">{total}</span> Oceans found</span>
-        <span class="home-hero__percent" data-stat="percent">{percent}%</span>
-      </p>
-      <div class="home-hero__bar" role="presentation"><span data-stat-bar style={`width: ${percent}%`}></span></div>
-      <p class="home-hero__sightings"><span data-stat="sightings">{totalSightings}</span> sightings and counting</p>
-      <div class:list={['hunt-box', { 'hunt-box--fresh': hunt.last && hunt.count === 0 }]} id="huntBox" hidden={nextOP == null}>
-        <p class="hunt-box__eyebrow"><span class="hunt-box__pulse" aria-hidden="true"></span>Next new Ocean is worth</p>
-        <p class="hunt-box__value">
+    <div class="home-hero__stats">
+      <section class="hero-card" aria-label="Progress">
+        <p class="hero-card__eyebrow">Oceans found</p>
+        <p class="hero-card__value">
+          <strong data-stat="sighted">{sighted}</strong>
+          <span class="hero-card__unit">of <span data-stat="total">{total}</span></span>
+          <span class="hero-card__aside" data-stat="percent">{percent}%</span>
+        </p>
+        <div class="home-hero__bar" role="presentation"><span data-stat-bar style={`width: ${percent}%`}></span></div>
+        <p class="hero-card__caption"><strong data-stat="sightings">{totalSightings}</strong> sightings and counting</p>
+        <p class="hero-card__sub"><span data-stat="remaining">{remaining}</span> still to find</p>
+      </section>
+      <section class:list={['hero-card', 'hunt-box', { 'hunt-box--fresh': hunt.last && hunt.count === 0 }]} id="huntBox" hidden={nextOP == null} aria-label="The hunt">
+        <p class="hero-card__eyebrow"><span class="hunt-box__pulse" aria-hidden="true"></span>Next new Ocean is worth</p>
+        <p class="hero-card__value">
           <strong id="huntOP">{nextOP != null ? formatOceanPoints(nextOP) : ''}</strong>
-          <a href="/p/ocean-points" title="What are Ocean Points?">◎p</a>
+          <a class="hero-card__unit" href="/p/ocean-points" title="What are Ocean Points?">◎p</a>
         </p>
         <div class="hunt-strip" id="huntStrip" aria-hidden="true">
           {recent.map(find => <span class:list={[{ find }]}></span>)}
         </div>
-        <p class="hunt-box__recent" id="huntRecent">
+        <p class="hero-card__caption" id="huntRecent">
           {recentCount === 0
             ? `No new Oceans yet in the last ${recent.length} sightings`
             : <Fragment><strong>{recentCount}</strong> new {recentCount === 1 ? 'Ocean' : 'Oceans'} in the last {recent.length} sightings</Fragment>}
         </p>
         {hunt.last && (
-          <p class="hunt-box__last" id="huntLast">
+          <p class="hero-card__sub" id="huntLast">
             {hunt.count === 0 ? 'Just found: ' : 'Last new find: '}<a href={`/ocean/${hunt.last.vin}`}>{hunt.last.primary_plate}</a>{hunt.last.contributor && ` by ${hunt.last.contributor}`} · <span>{huntLastDate}</span>
           </p>
         )}
-      </div>
+      </section>
     </div>
   </header>
 
@@ -302,12 +308,14 @@ const jsonLd = {
   }
 
   /* Masthead: continues the black nav so the intro reads as part of the
-     header, then the filter bar and grid follow as one unit. */
+     header, then the filter bar and grid follow as one unit. The intro sits
+     beside two matching cards (progress, then the hunt) on wide screens; the
+     cards drop below the intro side by side, then stack on phones. */
   .home-hero {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--space-10);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--space-6) var(--space-10);
     padding: var(--space-5) var(--space-5) var(--space-6);
     background: #000;
     color: white;
@@ -344,35 +352,82 @@ const jsonLd = {
     text-decoration-color: white;
   }
 
-  .home-hero__progress {
-    flex: 0 0 300px;
+  .home-hero__stats {
+    display: grid;
+    grid-template-columns: repeat(2, 340px);
+    gap: var(--space-4);
   }
 
-  .home-hero__count {
+  /* One card shape for both stats: eyebrow, big number, a bar or strip, a
+     caption. The hunt card is tinted orange; progress stays neutral. */
+  .hero-card {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-3);
-    font-size: 14px;
-    color: rgba(255, 255, 255, 0.7);
+    flex-direction: column;
+    padding: var(--space-3) var(--space-4) var(--space-4);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: var(--radius-lg);
+    background: rgba(255, 255, 255, 0.05);
     font-variant-numeric: tabular-nums;
   }
 
-  .home-hero__count strong {
-    font-size: 24px;
-    font-weight: 600;
-    color: white;
-    letter-spacing: -0.01em;
+  .hero-card[hidden] {
+    display: none;
   }
 
-  .home-hero__percent {
+  .hero-card__eyebrow {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.6);
+  }
+
+  .hero-card__value {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-top: var(--space-1);
+    font-size: 15px;
+    color: rgba(255, 255, 255, 0.7);
+  }
+
+  .hero-card__value strong {
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    color: white;
+  }
+
+  .hero-card__aside {
+    margin-left: auto;
     font-weight: 600;
     color: white;
   }
 
+  .hero-card__caption {
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.75);
+  }
+
+  .hero-card__caption strong {
+    color: white;
+  }
+
+  .hero-card__sub {
+    margin-top: var(--space-1);
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  /* The bar sits where the hunt strip's baseline does, so the two cards
+     line up row for row. */
   .home-hero__bar {
     height: 6px;
-    margin: var(--space-2) 0;
+    margin: var(--space-4) 0 var(--space-1);
     border-radius: 3px;
     background: rgba(255, 255, 255, 0.15);
     overflow: hidden;
@@ -385,36 +440,15 @@ const jsonLd = {
     background: #f07c2a;
   }
 
-  .home-hero__sightings {
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.5);
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* The hunt box: what the next new Ocean is worth and how often they've
+  /* The hunt card: what the next new Ocean is worth and how often they've
      turned up lately. Framed as a build-up to the next find; it lights up
      when the newest sighting is itself a first. */
   .hunt-box {
-    margin-top: var(--space-4);
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid rgba(240, 124, 42, 0.35);
-    border-radius: var(--radius-lg);
+    border-color: rgba(240, 124, 42, 0.35);
     background: rgba(240, 124, 42, 0.08);
-    font-variant-numeric: tabular-nums;
   }
 
-  .hunt-box[hidden] {
-    display: none;
-  }
-
-  .hunt-box__eyebrow {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+  .hunt-box .hero-card__eyebrow {
     color: #f07c2a;
   }
 
@@ -435,29 +469,14 @@ const jsonLd = {
     .hunt-box__pulse { animation: none; }
   }
 
-  .hunt-box__value {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    margin-top: var(--space-1);
-  }
-
-  .hunt-box__value strong {
-    font-size: 32px;
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: -0.02em;
-    color: white;
-  }
-
-  .hunt-box__value a {
+  .hunt-box .hero-card__unit {
     font-size: 16px;
     font-weight: 600;
     color: #f07c2a;
     text-decoration: none;
   }
 
-  .hunt-box__value a:hover {
+  .hunt-box .hero-card__unit:hover {
     text-decoration: underline;
   }
 
@@ -486,27 +505,12 @@ const jsonLd = {
     box-shadow: 0 0 6px 1px rgba(240, 124, 42, 0.9);
   }
 
-  .hunt-box__recent {
-    font-size: 13px;
-    color: rgba(255, 255, 255, 0.75);
-  }
-
-  .hunt-box__recent strong {
-    color: white;
-  }
-
   .hunt-box--fresh {
     border-color: #f07c2a;
     background: rgba(240, 124, 42, 0.18);
   }
 
-  .hunt-box__last {
-    margin-top: var(--space-1);
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.5);
-  }
-
-  .hunt-box__last a {
+  .hero-card__sub a {
     color: white;
     font-family: var(--font-mono);
     text-decoration: underline;
@@ -514,8 +518,20 @@ const jsonLd = {
     text-underline-offset: 2px;
   }
 
-  .hunt-box__last a:hover {
+  .hero-card__sub a:hover {
     text-decoration-color: white;
+  }
+
+  /* Not enough room beside the intro: the cards move under it and share
+     the row. */
+  @media (max-width: 1200px) {
+    .home-hero {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .home-hero__stats {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 
   /* The masthead scrolls away and the filter bar pins under the nav, rather
@@ -537,8 +553,6 @@ const jsonLd = {
 
   @media (max-width: 768px) {
     .home-hero {
-      flex-direction: column;
-      align-items: stretch;
       gap: var(--space-4);
       padding: var(--space-2) var(--space-4) var(--space-4);
     }
@@ -552,12 +566,13 @@ const jsonLd = {
       font-size: 14px;
     }
 
-    .home-hero__progress {
-      flex-basis: auto;
+    .home-hero__stats {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-3);
     }
 
-    .home-hero__count strong {
-      font-size: 20px;
+    .hero-card__value strong {
+      font-size: 28px;
     }
   }
 
