@@ -123,6 +123,7 @@ const imageURL = new URL(image, Astro.site).href;
             total: totalOceans,
             sightings: totalSightings.toLocaleString(),
             percent: `${percentage}%`,
+            remaining: Math.max(0, data.total - data.sighted).toLocaleString(),
           };
           document.querySelectorAll('[data-stat]').forEach(node => {
             const value = figures[node.dataset.stat];
