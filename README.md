@@ -15,8 +15,8 @@ cp .env.example .env
 # Process images and save to database
 uv run python main.py batch-process
 
-# Post to Bluesky
-uv run python main.py batch-post
+# Preview Bluesky posts
+uv run python main.py preview-posts
 ```
 
 ## Tech Stack
@@ -70,37 +70,14 @@ uv run python main.py batch-process
 - Use wildcards `*` in license plates to search and select
 - Press Enter to skip contributor name
 
-### 2. Batch Post to Bluesky
+### 2. Bluesky Posts
 
-Post all unposted sightings:
+New Oceans are announced as they're found, with a daily recap and a daily TLC
+registry update. See [post/README.md](post/README.md) for formats and schedule.
 
 ```bash
-# Post all unposted sightings
-uv run python main.py batch-post
-
-# Limit to first 5
-uv run python main.py batch-post --limit 5
-```
-
-**Features:**
-- Posts in chronological order (oldest first)
-- Shows preview with neighborhood name before posting
-- Asks for confirmation (default: Yes)
-- Posts both sighting photo and map image
-- Includes contributor attribution
-- Generates alt text for accessibility
-
-**Post Format:**
-```
-🌊 Fisker Ocean sighting!
-
-🚗 Plate: T731580C
-📈 2 out of 2053 Oceans collected
-🔢 This is the 1st sighting of this vehicle
-📅 November 15, 2025 at 11:18 AM
-📍 Spotted in Alphabet City, Manhattan
-
-🙏 Contributed by @spotter.bsky.social
+# Print each kind of post from current data, without posting
+uv run python main.py preview-posts
 ```
 
 ### 3. Other Commands
@@ -115,7 +92,7 @@ uv run python main.py list-sightings
 # List sightings for a specific plate
 uv run python main.py list-sightings --plate T731580C
 
-# Post a specific sighting by ID
+# Announce a new Ocean by its first sighting's ID
 uv run python main.py post <sighting_id>
 ```
 
@@ -148,9 +125,9 @@ uv run modal deploy modal_app.py
 ```
 
 Once deployed, the bot will automatically:
-- Run every 6 hours
-- Post up to 3 unposted sightings per run
-- Handle rate limiting and error recovery
+- Announce each new Ocean as soon as its first sighting comes in
+- Post a recap of the previous day at 9 AM ET
+- Post Oceans added to and retired from the TLC registry at noon ET
 
 **Manual operations:**
 ```bash
@@ -158,7 +135,7 @@ Once deployed, the bot will automatically:
 uv run modal run modal_app.py --command=stats
 
 # Test posting (dry run)
-uv run modal run modal_app.py --command=post --limit=3 --dry-run=true
+uv run modal run modal_app.py --command=post --dry-run
 
 # View logs
 uv run modal app logs fisker-ocean-bot --follow
@@ -193,7 +170,7 @@ See [MODAL_SETUP.md](MODAL_SETUP.md) for detailed documentation.
 - ✅ No API keys required
 
 ### Bluesky Integration
-- ✅ Batch posting with confirmation prompts
+- ✅ New Ocean announcements, daily recaps and TLC updates
 - ✅ Automatic image compression
 - ✅ Alt text for accessibility
 - ✅ Post preview before publishing

@@ -202,93 +202,83 @@ def filter_fiskers():
         raise click.Abort()
 
 
+def _compose_first_sighting(db: SightingsDatabase, find: dict):
+    from post.compose import compose_first_sighting
+
+    sighting_id = find["sighting_id"]
+    badges = db.get_badges_for_sightings([sighting_id]).get(sighting_id, [])
+    return compose_first_sighting(find, db.get_ocean_progress(), badges)
+
+
 @cli.command()
 @click.argument("sighting_id", type=int)
 def post(sighting_id: int):
-    """Post a sighting to Bluesky by its database ID using the unified format."""
+    """Announce a newly found Ocean on Bluesky by its first sighting's database ID."""
     from post.bluesky import BlueskyClient
+    from utils.image_processor import ImageProcessor
 
+    db = SightingsDatabase()
+    find = db.get_first_sighting(sighting_id)
+    if not find:
+        raise click.ClickException(f"Sighting {sighting_id} isn't the first of its vehicle")
+    if find["post_uri"]:
+        raise click.ClickException(f"Already posted: {find['post_uri']}")
+
+    composed = _compose_first_sighting(db, find)
+    image_path = ImageProcessor().get_original_path(find["image_filename"])
+    has_image = os.path.exists(image_path)
+    click.echo(f"\n{composed.text}\n")
+    click.echo(f"Image: {image_path if has_image else 'none (file not found)'}\n")
+    if not click.confirm("Post this to Bluesky?"):
+        return
+
+    if not db.claim_sightings_for_posting([sighting_id]):
+        raise click.ClickException("Another worker is posting this sighting")
     try:
-        db = SightingsDatabase()
-
-        # Get the sighting with contributor info using get_unposted_sightings format
-        sightings = db.get_unposted_sightings()
-
-        # Find the specific sighting by ID
-        sighting = None
-        for s in sightings:
-            if s[0] == sighting_id:
-                sighting = s
-                break
-
-        if not sighting:
-            click.echo(f"Error: No unposted sighting found with ID {sighting_id}", err=True)
-            raise click.Abort()
-
-        # Get statistics
-        unique_sighted = db.get_unique_sighted_count()
-        total_fiskers = db.get_findable_ocean_count()
-        contributor_stats = db.get_all_contributor_sighting_counts()
-
-        # Extract sighting info for preview
-        license_plate = sighting[1]
-        contributor_id = sighting[9]
-        preferred_name = sighting[10]
-        bluesky_handle = sighting[11]
-
-        # Determine contributor display name
-        contributor_name = "Unknown"
-        if contributor_id and contributor_id != 1:
-            if preferred_name:
-                contributor_name = preferred_name
-            elif bluesky_handle:
-                contributor_name = bluesky_handle
-            total_count = contributor_stats.get(contributor_id, 0)
-        else:
-            total_count = 0
-
-        click.echo("\n" + "=" * 60)
-        click.echo("POST PREVIEW (Unified Format)")
-        click.echo("=" * 60)
-        click.echo("🌊 +1 sighting in the last 24 hours")
-        click.echo(f"🚗 {license_plate}")
-        progress_bar = f"{(unique_sighted / total_fiskers * 100):.1f}%"
-        click.echo(f"📈 {progress_bar} ({unique_sighted} out of {total_fiskers})")
-        if contributor_id and contributor_id != 1:
-            click.echo(f"\n* {contributor_name} +1 → {total_count}")
-        click.echo("=" * 60 + "\n")
-
-        if not click.confirm("Do you want to post this to Bluesky?"):
-            click.echo("Post cancelled.")
-            return
-
-        click.echo("\nPosting to Bluesky...")
-
-        bluesky = BlueskyClient()
-        new_badges = db.get_badges_for_sightings([sighting_id])
-        response = bluesky.create_batch_sighting_post(
-            sightings=[sighting],
-            unique_sighted=unique_sighted,
-            total_fiskers=total_fiskers,
-            new_badges=new_badges,
+        response = BlueskyClient().publish(
+            composed,
+            image_path=image_path if has_image else None,
+            image_alt=f"Fisker Ocean with plate {find['license_plate']}",
         )
-
-        # Mark as posted
-        db.mark_as_posted(sighting_id, response.uri)
-
-        click.echo("✓ Successfully posted to Bluesky!")
-        click.echo(f"  - Post URI: {response.uri}")
-
-    except ValueError as e:
-        click.echo(f"Error: {e}", err=True)
-        click.echo(
-            "\nMake sure to set BLUESKY_HANDLE and BLUESKY_PASSWORD environment variables.",
-            err=True,
-        )
-        raise click.Abort()
     except Exception as e:
-        click.echo(f"Unexpected error: {e}", err=True)
-        raise click.Abort()
+        db.release_sighting_claims([sighting_id])
+        raise click.ClickException(f"Error posting to Bluesky: {e}")
+
+    db.mark_as_posted(sighting_id, response.uri)
+    click.echo(f"✓ Posted: {response.uri}")
+
+
+@cli.command()
+def preview_posts():
+    """Print each kind of Bluesky post from the current data, without posting."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from post.compose import compose_daily_recap, compose_tlc_update
+
+    db = SightingsDatabase()
+    progress = db.get_ocean_progress()
+
+    find = db.get_first_sighting()
+    click.echo("--- Latest new Ocean ---")
+    click.echo(_compose_first_sighting(db, find).text if find else "None yet")
+
+    yesterday = datetime.now(ZoneInfo("America/New_York")).date() - timedelta(days=1)
+    contributors = db.get_daily_recap(yesterday)
+    click.echo("\n--- Yesterday's recap ---")
+    click.echo(
+        compose_daily_recap(yesterday, contributors, progress).text
+        if contributors
+        else "No sightings, so no post"
+    )
+
+    changes = db.get_tlc_changes()
+    click.echo("\n--- Latest TLC update ---")
+    click.echo(
+        compose_tlc_update(changes["added"], changes["retired"], progress).text
+        if changes and (changes["added"] or changes["retired"])
+        else "No changes, so no post"
+    )
 
 
 @cli.command()
@@ -305,7 +295,7 @@ def batch_process(images_dir: str, preview: bool):
     - Prompts for license plate
     - Validates plate against TLC database
     - Processes and saves to database
-    - Does NOT post to Bluesky (use batch-post for that)
+    - Does NOT post to Bluesky (use post for that)
     """
     from geolocate.exif import extract_image_metadata
 
@@ -479,7 +469,7 @@ def batch_process(images_dir: str, preview: bool):
                 sighting_count = db.get_sighting_count(license_plate)
                 click.echo(f"  - This is sighting #{sighting_count} for {license_plate}")
 
-                click.echo("✓ Sighting ready to post (use batch-post command)\n")
+                click.echo("✓ Sighting saved\n")
 
             except Exception as e:
                 click.echo(f"Unexpected error: {e}", err=True)
@@ -492,305 +482,6 @@ def batch_process(images_dir: str, preview: bool):
 
     except Exception as e:
         click.echo(f"Error in batch processing: {e}", err=True)
-        raise click.Abort()
-
-
-@cli.command()
-@click.option(
-    "--limit", type=int, default=None, help="Maximum number of sightings to post (default: all)"
-)
-@click.option(
-    "--preview", is_flag=True, help="Preview sightings that would be posted without posting them"
-)
-def batch_post(limit: int = None, preview: bool = False):
-    """
-    Post all unposted sightings from the database to Bluesky.
-
-    For each unposted sighting:
-    - Shows post preview with neighborhood name
-    - Posts to Bluesky with confirmation (default: Yes)
-    - Records post_uri in database
-    """
-    from post.bluesky import BlueskyClient
-
-    try:
-        db = SightingsDatabase()
-        unposted = db.get_unposted_sightings()
-
-        if not unposted:
-            click.echo("✓ No unposted sightings found!")
-            return
-
-        # Apply limit if specified
-        total_unposted = len(unposted)
-        if limit and limit < total_unposted:
-            unposted = unposted[:limit]
-            limit_msg = f", showing first {limit}" if preview else f", processing first {limit}"
-            click.echo(f"\nFound {total_unposted} unposted sighting(s){limit_msg}\n")
-        else:
-            action = "to preview" if preview else ""
-            click.echo(f"\nFound {len(unposted)} unposted sighting(s) {action}\n")
-
-        # If preview mode, show list and exit
-        if preview:
-            click.echo(f"{'=' * 60}")
-            click.echo("PREVIEW: Sightings that would be posted")
-            click.echo(f"{'=' * 60}\n")
-            for idx, sighting in enumerate(unposted, 1):
-                # Schema: id, license_plate, created_at, latitude, longitude, image_filename, borough, created_at, post_uri, contributor_id, preferred_name, bluesky_handle, phone_number
-                sighting_id = sighting[0]
-                license_plate = sighting[1]
-                created_at = sighting[2]
-                image_filename = sighting[5]
-                # sighting[9] is contributor_id (not used here)
-                preferred_name = sighting[10]
-                bluesky_handle = sighting[11]
-
-                # Format created_at
-                from datetime import datetime
-
-                dt = datetime.fromisoformat(created_at)
-                formatted_time = dt.strftime("%B %d, %Y at %I:%M %p")
-
-                click.echo(f"{idx}. ID {sighting_id}: {license_plate}")
-                click.echo(f"   Date: {formatted_time}")
-                click.echo(f"   Image: {image_filename}")
-                # Display contributor name
-                if preferred_name:
-                    click.echo(f"   Contributor: {preferred_name}")
-                elif bluesky_handle:
-                    click.echo(f"   Contributor: {bluesky_handle}")
-                click.echo()
-
-            click.echo(f"{'=' * 60}")
-            click.echo("Run without --preview to post these sightings")
-            click.echo(f"{'=' * 60}\n")
-            return
-
-        for idx, sighting in enumerate(unposted, 1):
-            # Unpack sighting data
-            # Schema: id, license_plate, created_at, latitude, longitude, image_filename, borough, created_at, post_uri, contributor_id, preferred_name, bluesky_handle, phone_number
-            sighting_id = sighting[0]
-            license_plate = sighting[1]
-            # created_at = sighting[2]  # Not used in new format
-            # latitude = sighting[3]  # Not used in new format
-            # longitude = sighting[4]  # Not used in new format
-            image_filename = sighting[5]
-            # sighting[6] is borough
-            # sighting[7] is created_at
-            # sighting[8] is post_uri
-            # sighting[9] is contributor_id (not used here)
-            preferred_name = sighting[10]
-            bluesky_handle = sighting[11]
-
-            click.echo(f"\n{'=' * 60}")
-            click.echo(f"Sighting {idx}/{len(unposted)} (ID: {sighting_id})")
-            click.echo(f"{'=' * 60}\n")
-
-            # Get statistics for post
-            unique_sighted = db.get_unique_sighted_count()
-            total_fiskers = db.get_findable_ocean_count()
-            contributor_stats = db.get_all_contributor_sighting_counts()
-
-            contributor_id = sighting[9]
-            contributor_name = "Unknown"
-            total_count = 0
-
-            if contributor_id and contributor_id != 1:
-                if preferred_name:
-                    contributor_name = preferred_name
-                elif bluesky_handle:
-                    contributor_name = bluesky_handle
-                total_count = contributor_stats.get(contributor_id, 0)
-
-            # Format post preview in new unified format
-            click.echo("POST PREVIEW (Unified Format)")
-            click.echo("=" * 60)
-            click.echo("🌊 +1 sighting in the last 24 hours")
-            click.echo(f"🚗 {license_plate}")
-            progress_bar = f"{(unique_sighted / total_fiskers * 100):.1f}%"
-            click.echo(f"📈 {progress_bar} ({unique_sighted} out of {total_fiskers})")
-            if contributor_id and contributor_id != 1:
-                click.echo(f"\n* {contributor_name} +1 → {total_count}")
-            click.echo("\nImages:")
-            click.echo(f"  1. {image_filename}")
-            click.echo("=" * 60 + "\n")
-
-            # Ask to post with default Yes
-            if click.confirm("Post this to Bluesky?", default=True):
-                click.echo("\nPosting to Bluesky...")
-
-                try:
-                    # Initialize client
-                    bluesky = BlueskyClient()
-
-                    # Get contributor statistics
-                    contributor_stats = db.get_all_contributor_sighting_counts()
-
-                    # Post using unified batch format (with single sighting)
-                    new_badges = db.get_badges_for_sightings([sighting_id])
-                    response = bluesky.create_batch_sighting_post(
-                        sightings=[sighting],
-                        unique_sighted=unique_sighted,
-                        total_fiskers=total_fiskers,
-                        new_badges=new_badges,
-                    )
-
-                    # Mark as posted
-                    db.mark_as_posted(sighting_id, response.uri)
-
-                    click.echo("✓ Successfully posted to Bluesky!")
-                    click.echo(f"  - Post URI: {response.uri}\n")
-
-                except Exception as e:
-                    click.echo(f"Error posting to Bluesky: {e}", err=True)
-                    if not click.confirm("Continue with next sighting?", default=True):
-                        return
-            else:
-                click.echo("Post skipped\n")
-
-        click.echo(f"\n{'=' * 60}")
-        click.echo("Batch posting complete!")
-        click.echo(f"{'=' * 60}\n")
-
-    except ValueError as e:
-        click.echo(f"Error: {e}", err=True)
-        click.echo(
-            "\nMake sure to set BLUESKY_HANDLE and BLUESKY_PASSWORD environment variables.",
-            err=True,
-        )
-        raise click.Abort()
-    except Exception as e:
-        click.echo(f"Error in batch posting: {e}", err=True)
-        raise click.Abort()
-
-
-@cli.command()
-@click.option(
-    "--batch-size",
-    type=int,
-    default=4,
-    help="Number of sightings per batch post (max 4, default: 4)",
-)
-@click.option("--preview", is_flag=True, help="Preview the batch post without posting")
-def multi_post(batch_size: int = 4, preview: bool = False):
-    """
-    Post multiple unposted sightings in a single Bluesky post.
-
-    Creates a batch post with:
-    - Count of new sightings
-    - Count of unique contributors
-    - Progress bar
-    - List of license plates
-    - Up to 4 images
-    """
-    try:
-        if batch_size < 1 or batch_size > 4:
-            click.echo("Error: Batch size must be between 1 and 4 (Bluesky image limit)", err=True)
-            raise click.Abort()
-
-        db = SightingsDatabase()
-        unposted = db.get_unposted_sightings()
-
-        if not unposted:
-            click.echo("✓ No unposted sightings found!")
-            return
-
-        # Limit to batch_size
-        sightings_to_post = unposted[:batch_size]
-
-        # Get statistics
-        unique_sighted = db.get_unique_sighted_count()
-        total_fiskers = db.get_findable_ocean_count()
-
-        # Extract data for preview
-        # Sighting tuple: (id, license_plate, created_at, lat, lon, image_filename, borough, created_at,
-        #                  post_uri, contributor_id, preferred_name, bluesky_handle, phone_number)
-        plates = [s[1] for s in sightings_to_post]
-
-        # Get unique contributor display names
-        contributor_display_names = set()
-        contributor_ids = set()
-        for s in sightings_to_post:
-            contributor_id = s[9]  # contributor_id
-            if contributor_id:
-                contributor_ids.add(contributor_id)
-                preferred_name = s[10]  # preferred_name
-                bluesky_handle = s[11]  # bluesky_handle
-                if preferred_name:
-                    contributor_display_names.add(preferred_name)
-                elif bluesky_handle:
-                    contributor_display_names.add(bluesky_handle)
-
-        # Show preview
-        click.echo(f"\n{'=' * 60}")
-        click.echo(f"Batch Post Preview ({len(sightings_to_post)} sightings)")
-        click.echo(f"{'=' * 60}\n")
-
-        sighting_word = "sighting" if len(sightings_to_post) == 1 else "sightings"
-        contributor_word = "contributor" if len(contributor_ids) == 1 else "contributors"
-
-        click.echo(f"🌊 {len(sightings_to_post)} new {sighting_word}")
-        if contributor_ids:
-            click.echo(f"   from {len(contributor_ids)} {contributor_word}")
-
-        # Show progress bar
-        from post.bluesky import BlueskyClient
-
-        progress_bar = BlueskyClient._create_progress_bar(unique_sighted, total_fiskers)
-        click.echo(f"📈 {progress_bar}\n")
-
-        # Show plates
-        click.echo(f"🚗 Plates: {', '.join(plates)}\n")
-
-        # Show contributors
-        if contributor_display_names:
-            click.echo(f"🙏 Thanks to: {', '.join(sorted(contributor_display_names))}\n")
-        elif contributor_ids:
-            # Contributors exist but haven't set names
-            click.echo(f"🙏 Thanks to: {len(contributor_ids)} anonymous contributor(s)\n")
-
-        # Show images
-        click.echo("📸 Images:")
-        for idx, sighting in enumerate(sightings_to_post, 1):
-            image_filename = sighting[5]
-            plate = sighting[1]
-            click.echo(f"   {idx}. {image_filename} ({plate})")
-
-        click.echo(f"\n{'=' * 60}\n")
-
-        if preview:
-            click.echo("Run without --preview to post this batch")
-            return
-
-        # Confirm posting
-        if not click.confirm("Post this batch to Bluesky?", default=True):
-            click.echo("Cancelled.")
-            return
-
-        # Post to Bluesky
-        click.echo("\nPosting to Bluesky...")
-        bluesky = BlueskyClient()
-
-        new_badges = db.get_badges_for_sightings([s[0] for s in sightings_to_post])
-        response = bluesky.create_batch_sighting_post(
-            sightings=sightings_to_post,
-            unique_sighted=unique_sighted,
-            total_fiskers=total_fiskers,
-            new_badges=new_badges,
-        )
-
-        # Mark all sightings as posted
-        sighting_ids = [s[0] for s in sightings_to_post]
-        post_uri = response.uri
-        db.mark_batch_as_posted(sighting_ids, post_uri)
-
-        click.echo("✓ Batch posted successfully!")
-        click.echo(f"  Post URI: {post_uri}")
-        click.echo(f"  Marked {len(sighting_ids)} sighting(s) as posted")
-
-    except Exception as e:
-        click.echo(f"Error in multi-posting: {e}", err=True)
         raise click.Abort()
 
 

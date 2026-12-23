@@ -1,0 +1,264 @@
+"""Text for every Bluesky post: new Oceans, the daily recap, and TLC updates.
+
+Everything here is pure (no network, no database), so posts can be previewed and
+tested as plain text. BlueskyClient.publish turns a Post into a real one.
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+from badges.definitions import BADGE_BY_NAME
+
+SITE_URL = "https://oceansofnyc.com"
+
+# Bluesky's limit is 300 graphemes. len() counts code points, which is never
+# fewer than the graphemes, so staying under it with len() is always safe.
+MAX_POST_LENGTH = 300
+MAX_NAME_LENGTH = 40
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A run of post text, optionally a link or a mention."""
+
+    text: str
+    link: str | None = None
+    handle: str | None = None
+
+
+@dataclass(frozen=True)
+class LinkCard:
+    """A website preview card, for posts that don't carry a photo."""
+
+    url: str
+    title: str
+    description: str
+
+
+@dataclass(frozen=True)
+class Post:
+    segments: list[Segment]
+    card: LinkCard | None = None
+
+    @property
+    def text(self) -> str:
+        return "".join(s.text for s in self.segments)
+
+
+# ==================== Shared pieces ====================
+
+
+def plural(count: int, noun: str) -> str:
+    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
+
+def progress_bar(found: int, total: int, length: int = 10) -> str:
+    """
+    A bar for the fleet found so far, labelled with the range it covers.
+
+    From 90% on it zooms in on the last ten points, so each block is worth 1%
+    and single finds still move it. Rounds down: only a finished hunt is 100%.
+    """
+    permille = found * 1000 // total if total > 0 else 0
+    start = 900 if permille >= 900 else 0
+    filled = min(length, (permille - start) * length // (1000 - start))
+    return f"{start // 10}% {'█' * filled}{'▒' * (length - filled)} 100%"
+
+
+def progress_text(found: int, total: int) -> str:
+    """Countdown and progress bar, e.g. "97 Oceans left to find (95.1% found)"."""
+    left = max(0, total - found)
+    if left == 0:
+        return f"🏁 Every Ocean found!\n{progress_bar(found, total)}"
+    permille = found * 1000 // total
+    return (
+        f"🔎 {plural(left, 'Ocean')} left to find ({permille // 10}.{permille % 10}% found)\n"
+        f"{progress_bar(found, total)}"
+    )
+
+
+def format_duration(elapsed: timedelta) -> str:
+    """Coarse elapsed time: "3 days, 4 hours", "5 hours" or "12 minutes"."""
+    minutes = max(1, int(elapsed.total_seconds() // 60))
+    days, remainder = divmod(minutes, 24 * 60)
+    hours = remainder // 60
+    if days:
+        return plural(days, "day") + (f", {plural(hours, 'hour')}" if hours else "")
+    if hours:
+        return plural(hours, "hour")
+    return plural(minutes, "minute")
+
+
+def ocean_url(vin: str) -> str:
+    return f"{SITE_URL}/ocean/{vin}"
+
+
+def contributor_segment(
+    contributor_id: int, preferred_name: str | None, bluesky_handle: str | None
+) -> Segment:
+    """Mention contributors who have a handle; link the rest to their site page."""
+    if bluesky_handle:
+        handle = bluesky_handle.removeprefix("@")
+        return Segment(f"@{handle}", handle=handle)
+
+    name = preferred_name or "Anonymous"
+    if len(name) > MAX_NAME_LENGTH:
+        name = name[: MAX_NAME_LENGTH - 1] + "…"
+    return Segment(name, link=f"{SITE_URL}/contributor/{contributor_id}")
+
+
+def badge_labels(badge_names: Sequence[str]) -> list[str]:
+    badges = [BADGE_BY_NAME[name] for name in badge_names if name in BADGE_BY_NAME]
+    return [f"{b.emoji} {b.display_name}" for b in badges]
+
+
+def _longest_fit(build: Callable[[int], Post], most: int) -> Post:
+    """The post showing as many of `most` optional items as fit the length limit."""
+    for shown in range(most, 0, -1):
+        post = build(shown)
+        if len(post.text) <= MAX_POST_LENGTH:
+            return post
+    return build(0)
+
+
+# ==================== Posts ====================
+
+
+def compose_first_sighting(sighting: dict, progress: dict, badge_names: Sequence[str]) -> Post:
+    """
+    Announce a newly found Ocean. The sighting's photo is attached by the caller.
+
+    Args:
+        sighting: A row from SightingsDatabase.get_unposted_first_sightings()
+        progress: SightingsDatabase.get_ocean_progress()
+        badge_names: Badges this sighting earned
+    """
+    head = [
+        Segment("🌊 New Ocean found: "),
+        Segment(sighting["license_plate"], link=ocean_url(sighting["vin"])),
+        Segment(f"\nOcean #{sighting['global_unique_sighting_index']:,}, spotted by "),
+        contributor_segment(
+            sighting["contributor_id"], sighting["preferred_name"], sighting["bluesky_handle"]
+        ),
+    ]
+    borough = sighting["borough"]
+    if borough:
+        head.append(Segment(f" in {'the Bronx' if borough == 'Bronx' else borough}"))
+
+    if sighting["previous_find_at"] is not None:
+        waited = format_duration(sighting["timestamp_et"] - sighting["previous_find_at"])
+        repeats = sighting["sightings_since_previous_find"]
+        if repeats:
+            gap = f"⏳ {waited} and {plural(repeats, 'sighting')} since the last new Ocean"
+        else:
+            gap = f"⏳ Back to back! Just {waited} since the last new Ocean"
+        head.append(Segment(f"\n\n{gap}"))
+
+    tail = [
+        Segment(f"\n\n{progress_text(progress['found'], progress['total'])}\n\n"),
+        Segment("See it on oceansofnyc.com", link=ocean_url(sighting["vin"])),
+    ]
+    labels = badge_labels(badge_names)
+
+    def build(shown: int) -> Post:
+        badges = [Segment("\n" + ", ".join(labels[:shown]))] if shown else []
+        return Post(head + badges + tail)
+
+    return _longest_fit(build, len(labels))
+
+
+def compose_daily_recap(day: date, contributors: Sequence[dict], progress: dict) -> Post:
+    """
+    Sum up a day: who contributed, how much, and the badges they earned.
+
+    Args:
+        day: The day being summed up
+        contributors: SightingsDatabase.get_daily_recap(day), busiest first. Must
+            not be empty; there's nothing to post about a day without sightings.
+        progress: SightingsDatabase.get_ocean_progress()
+    """
+    sightings = sum(c["sighting_count"] for c in contributors)
+    finds = sum(c["first_sighting_count"] for c in contributors)
+    header = (
+        f"📅 {day:%A, %b} {day.day}\n"
+        f"{plural(sightings, 'sighting')} from {plural(len(contributors), 'spotter')}, "
+        f"{plural(finds, 'new Ocean') if finds else 'no new Oceans'}\n"
+    )
+    footer = f"\n\n{progress_text(progress['found'], progress['total'])}"
+    card = LinkCard(
+        url=f"{SITE_URL}/feed",
+        title="See every sighting | Oceans of NYC",
+        description="Photos of all the Oceans spotted around the city, newest first.",
+    )
+
+    def line(c: dict) -> list[Segment]:
+        extras = [f"🌊 {c['first_sighting_count']} new"] if c["first_sighting_count"] else []
+        extras += badge_labels(c["badges"])
+        return [
+            Segment("\n"),
+            contributor_segment(c["contributor_id"], c["preferred_name"], c["bluesky_handle"]),
+            Segment(f" {c['sighting_count']:,}" + "".join(f" | {e}" for e in extras)),
+        ]
+
+    # When it doesn't all fit, contributors with a badge or a new Ocean keep
+    # their line first. Those shown still appear busiest first.
+    priority = sorted(
+        range(len(contributors)),
+        key=lambda i: not (contributors[i]["badges"] or contributors[i]["first_sighting_count"]),
+    )
+
+    def build(shown: int) -> Post:
+        segments = [Segment(header)]
+        for i in sorted(priority[:shown]):
+            segments += line(contributors[i])
+        hidden = len(contributors) - shown
+        if hidden:
+            segments.append(Segment(f"\n+ {hidden} more" if shown else ""))
+        return Post([*segments, Segment(footer)], card)
+
+    return _longest_fit(build, len(contributors))
+
+
+def compose_tlc_update(added: Sequence[dict], retired: Sequence[dict], progress: dict) -> Post:
+    """
+    List the Oceans that joined and left the TLC registry in the latest snapshot.
+
+    Args:
+        added, retired: From SightingsDatabase.get_tlc_changes(). At least one
+            must be non-empty.
+        progress: SightingsDatabase.get_ocean_progress()
+    """
+    card = LinkCard(
+        url=f"{SITE_URL}/vehicles",
+        title="Every Ocean in NYC | Oceans of NYC",
+        description="Which ones have been found, and which are still out there?",
+    )
+
+    def section(title: str, oceans: Sequence[dict], shown: int, retiring: bool) -> list[Segment]:
+        if not oceans:
+            return []
+        segments = [Segment(f"\n\n{title}")]
+        for i, ocean in enumerate(oceans[:shown]):
+            segments.append(Segment(", " if i else "\n"))
+            segments.append(Segment(ocean["license_plate"], link=ocean_url(ocean["vin"])))
+            if retiring:
+                count = ocean["sighting_count"]
+                segments.append(Segment(f" (seen {count:,}x)" if count else " (never found)"))
+        hidden = len(oceans) - shown
+        if shown and hidden > 0:
+            segments.append(Segment(f" + {hidden} more"))
+        return segments
+
+    def build(shown: int) -> Post:
+        return Post(
+            [
+                Segment("🚕 Today's TLC registry update"),
+                *section(f"🆕 {plural(len(added), 'Ocean')} added", added, shown, False),
+                *section(f"👋 {plural(len(retired), 'Ocean')} retired", retired, shown, True),
+                Segment(f"\n\n{progress_text(progress['found'], progress['total'])}"),
+            ],
+            card,
+        )
+
+    return _longest_fit(build, max(len(added), len(retired)))

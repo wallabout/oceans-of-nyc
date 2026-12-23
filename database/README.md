@@ -28,7 +28,7 @@ Stores Fisker Ocean sighting records:
 - `longitude` - GPS longitude (nullable)
 - `image_path` - Path to sighting image
 - `created_at` - When the record was created
-- `post_uri` - Bluesky post URI (null if not yet posted)
+- `post_uri` - Bluesky post URI (null if not posted; repeat sightings aren't)
 - `contributor_id` - Foreign key to contributors table
 
 #### `contributors`
@@ -51,6 +51,12 @@ Stores anonymous community tags nominated on a sighting's photo:
 A unique index on `(sighting_id, tag_name, submitter_fingerprint)` drops repeat
 nominations from the same visitor. The `sighting_tags_export` view aggregates
 counts per photo for `web/tags.json`.
+
+#### `daily_posts`
+One row per scheduled Bluesky post, so each goes out at most once a day:
+- `kind`, `post_date` - Primary key; `kind` is `recap` or `tlc`
+- `claimed_at` - When a worker last claimed it
+- `post_uri` - Bluesky post URI (null while in flight)
 
 #### `tlc_vehicles`
 Stores NYC TLC vehicle data:
@@ -87,9 +93,9 @@ sighting_id = db.add_sighting(
 ### Get Unposted Sightings
 
 ```python
-sightings = db.get_unposted_sightings()
-for sighting in sightings:
-    print(f"Plate: {sighting[1]}, Timestamp: {sighting[2]}")
+# Only first sightings of a vehicle are posted
+for find in db.get_unposted_first_sightings():
+    print(f"Plate: {find['license_plate']}, Timestamp: {find['timestamp_et']}")
 ```
 
 ### Mark as Posted
