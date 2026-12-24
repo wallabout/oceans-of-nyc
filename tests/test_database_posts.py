@@ -1,6 +1,7 @@
 """Database tests for what the Bluesky posts are built from."""
 
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -99,8 +100,11 @@ def test_progress_counts_a_replated_ocean_once(db, clean_db, sample_contributor)
         sql(clean_db, "UPDATE sightings SET license_plate = %s WHERE id = %s", (plate, sighting))
 
     assert db.get_ocean_progress() == {"found": 1, "total": 2}
-    assert db.get_ocean_progress(as_of=date.today()) == {"found": 1, "total": 2}
-    assert db.get_ocean_progress(as_of=date.today() - timedelta(days=1)) == {"found": 0, "total": 2}
+    # Days are ET days; the UTC date is already tomorrow's in the evening
+    today_et = datetime.now(ZoneInfo("America/New_York")).date()
+    yesterday_et = today_et - timedelta(days=1)
+    assert db.get_ocean_progress(as_of=today_et) == {"found": 1, "total": 2}
+    assert db.get_ocean_progress(as_of=yesterday_et) == {"found": 0, "total": 2}
     find = db.get_first_sighting()
     assert find["tlc_debut_on"] == find["tlc_tracking_began_on"] == date(2023, 1, 1)
 
