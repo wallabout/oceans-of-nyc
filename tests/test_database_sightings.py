@@ -115,49 +115,6 @@ class TestSightingQueries:
         count = db.get_sighting_count("T111111C")
         assert count == 3
 
-    def test_get_unposted_sightings(self, test_db_url, sample_contributor, temp_image):
-        """Test retrieving unposted sightings."""
-        db = SightingsDatabase(test_db_url)
-
-        result = db.add_sighting(
-            license_plate="T222222C",
-            timestamp=datetime.now(),
-            latitude=40.7589,
-            longitude=-73.9851,
-            image_filename="T222222C_20251206_184123_0000.jpg",
-            contributor_id=sample_contributor,
-        )
-
-        # Get unposted sightings
-        unposted = db.get_unposted_sightings()
-        assert len(unposted) > 0
-
-        # Find our sighting
-        found = any(s[0] == result["id"] for s in unposted)
-        assert found
-
-    def test_mark_as_posted(self, test_db_url, sample_contributor, temp_image):
-        """Test marking a sighting as posted."""
-        db = SightingsDatabase(test_db_url)
-
-        result = db.add_sighting(
-            license_plate="T333333C",
-            timestamp=datetime.now(),
-            latitude=40.7589,
-            longitude=-73.9851,
-            image_filename="T333333C_20251206_184123_0000.jpg",
-            contributor_id=sample_contributor,
-        )
-
-        # Mark as posted
-        post_uri = "at://did:plc:test/app.bsky.feed.post/abc123"
-        db.mark_as_posted(result["id"], post_uri)
-
-        # Verify it's no longer in unposted
-        unposted = db.get_unposted_sightings()
-        found = any(s[0] == result["id"] for s in unposted)
-        assert not found
-
     def test_get_vehicle_history(
         self, test_db_url, clean_db, sample_contributor, sample_tlc_vehicles
     ):
@@ -228,45 +185,10 @@ class TestSightingQueries:
 
 
 @pytest.mark.db
-class TestPostingLock:
-    """Test the advisory lock that serializes Bluesky batch posting."""
-
-    def test_second_acquire_is_refused_while_held(self, test_db_url):
-        """A second worker cannot acquire the posting lock while the first holds it."""
-        if not test_db_url:
-            pytest.skip("TEST_DATABASE_URL not set - skipping database test")
-        db = SightingsDatabase(test_db_url)
-
-        conn_a = db.acquire_posting_lock()
-        assert conn_a is not None, "first acquire should succeed"
-
-        try:
-            # A concurrent worker (separate session) must be refused.
-            conn_b = db.acquire_posting_lock()
-            assert conn_b is None, "second acquire must be refused while lock is held"
-        finally:
-            db.release_posting_lock(conn_a)
-
-    def test_lock_is_reacquirable_after_release(self, test_db_url):
-        """Once released, the lock can be acquired again."""
-        if not test_db_url:
-            pytest.skip("TEST_DATABASE_URL not set - skipping database test")
-        db = SightingsDatabase(test_db_url)
-
-        conn_a = db.acquire_posting_lock()
-        assert conn_a is not None
-        db.release_posting_lock(conn_a)
-
-        conn_b = db.acquire_posting_lock()
-        assert conn_b is not None, "lock should be free after release"
-        db.release_posting_lock(conn_b)
-
-
-@pytest.mark.db
 class TestClaimSightingsForPosting:
     """Test the atomic claim that guards against duplicate Bluesky posts.
 
-    Unlike the advisory lock, this claim is a plain UPDATE ... RETURNING, so it
+    The claim is a plain UPDATE ... RETURNING, so it
     stays exclusive even when the caller's connections don't share a session
     (e.g. behind a transaction-pooled connection string).
     """

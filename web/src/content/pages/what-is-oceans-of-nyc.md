@@ -14,6 +14,6 @@ We're trying to find them all. One photo at a time.
 
 ## How it works
 
-Spot an Ocean, snap a photo with the license plate visible, send it in. We validate the plate against the TLC database, and add it to the catalog. Every sighting gets posted to [Bluesky](https://bsky.app/profile/oceansofnyc.com), and the running tally lives at [oceansofnyc.com](/).
+Spot an Ocean, snap a photo with the license plate visible, send it in. We validate the plate against the TLC database, and add it to the catalog. Every newly found Ocean gets announced on [Bluesky](https://bsky.app/profile/oceansofnyc.com), along with a daily recap, and the running tally lives at [oceansofnyc.com](/).
 
 That's it. No app to install, no account to create. Just photos of weird-looking electric SUVs.

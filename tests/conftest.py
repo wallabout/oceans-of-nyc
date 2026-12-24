@@ -96,6 +96,8 @@ def clean_db(db_connection):
     cursor.execute("DELETE FROM contributors_badges")
     cursor.execute("DELETE FROM contributors")
     cursor.execute("DELETE FROM tlc_vehicles")
+    cursor.execute("DELETE FROM tlc_vehicle_history")
+    cursor.execute("DELETE FROM daily_posts")
 
     db_connection.commit()
 

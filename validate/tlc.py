@@ -14,8 +14,10 @@ from psycopg2 import sql
 class TLCDatabase:
     """Database operations for NYC TLC vehicle registry."""
 
-    # NYC Open Data API endpoint for TLC vehicle list
-    TLC_CSV_URL = "https://data.cityofnewyork.us/api/views/8wbx-tsch/rows.csv?accessType=DOWNLOAD"
+    # NYC Open Data export of the TLC vehicle list. The older
+    # /api/views/<id>/rows.csv endpoint was retired on 2026-12-22 and now returns
+    # 410 Gone. This one serves the same CSV, with the same column headings.
+    TLC_CSV_URL = "https://data.cityofnewyork.us/api/v3/views/8wbx-tsch/export.csv"
 
     def __init__(self, db_url: str = None):
         self.db_url = db_url or os.getenv("DATABASE_URL")

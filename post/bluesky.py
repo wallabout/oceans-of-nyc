@@ -1,10 +1,15 @@
-"""Bluesky client for posting sightings."""
+"""Bluesky client for publishing posts."""
 
 import io
 import os
 
+import requests
 from atproto import Client, client_utils, models
 from PIL import Image, ImageOps
+
+from post.compose import SITE_URL, Post
+
+CARD_THUMBNAIL_URL = f"{SITE_URL}/oceans_of_nyc_logo.png"
 
 
 class BlueskyClient:
@@ -143,178 +148,88 @@ class BlueskyClient:
         response = self.client.send_post(text=text, embed=embed)
         return response
 
-    def create_batch_sighting_post(
+    def publish(
         self,
-        sightings: list[tuple],
-        unique_sighted: int,
-        total_fiskers: int,
-        new_badges: dict[int, list[str]] | None = None,
+        post: Post,
+        image_path: str | None = None,
+        image_alt: str = "",
+        reply_to: tuple | None = None,
     ) -> dict:
         """
-        Create a unified post for one or more sightings.
+        Publish a composed post, with a photo if given, else its website card.
+
+        Bluesky allows only one embed per post, so a photo replaces the card.
 
         Args:
-            sightings: List of sighting tuples from get_unposted_sightings()
-                (id, license_plate, created_at, lat, lon, image_filename, borough, created_at,
-                 post_uri, contributor_id, preferred_name, bluesky_handle, phone_number,
-                 global_sighting_index, global_unique_sighting_index,
-                 contributor_sighting_index, contributor_unique_sighting_index)
-            unique_sighted: Number of unique Fisker plates sighted
-            total_fiskers: Oceans still there to find (see get_findable_ocean_count)
-            new_badges: Optional dict mapping sighting_id to list of badge names earned
-
-        Returns:
-            Post response from Bluesky API
+            reply_to: (root, parent) responses from earlier publish calls, to
+                post this as a reply in that thread
         """
-        if not sightings:
-            raise ValueError("No sightings provided for batch post")
-
-        if len(sightings) > 4:
-            raise ValueError("Maximum 4 sightings per batch post (Bluesky image limit)")
-
-        text_builder = client_utils.TextBuilder()
-
-        # Progress bar
-        progress_bar = self._create_progress_bar(unique_sighted, total_fiskers)
-        text_builder.text(f"📈 {progress_bar}")
-
-        # Group sightings by contributor, preserving order of first appearance
-        contributors: dict[int, list] = {}
-        for sighting in sightings:
-            contributor_id = sighting[9]
-            if contributor_id not in contributors:
-                contributors[contributor_id] = []
-            contributors[contributor_id].append(sighting)
-
-        grapheme_limit = 300
-        # Leave a few chars of buffer; use len() as grapheme approximation
-        # (content is ASCII + simple emoji, so len() == grapheme count in practice)
-        truncated = False
-
-        for contributor_sightings in contributors.values():
-            if truncated:
-                break
-
-            preferred_name = contributor_sightings[0][10]
-            bluesky_handle = contributor_sightings[0][11]
-
-            display_name = bluesky_handle if bluesky_handle else preferred_name
-            if display_name is None:
-                display_name = "Anonymous"
-
-            # contributor_sighting_index is their running total; max = their count after this batch
-            total_count = max(s[15] for s in contributor_sightings)
-
-            # Check if contributor header fits before adding it
-            header_suffix = f" ({total_count:,})"
-            header_candidate = f"\n\n{display_name}{header_suffix}"
-            if len(text_builder.build_text()) + len(header_candidate) > grapheme_limit:
-                truncated = True
-                break
-
-            # Contributor header: blank line before each contributor section
-            text_builder.text("\n\n")
-
-            if display_name.startswith("@"):
-                handle = display_name[1:]
-                try:
-                    profile = self.client.get_profile(handle)
-                    text_builder.mention(display_name, profile.did)
-                except Exception as e:
-                    print(f"Warning: Could not resolve handle {handle}, using plain text: {e}")
-                    text_builder.text(display_name)
-            else:
-                text_builder.text(display_name)
-
-            text_builder.text(header_suffix)
-
-            # One line per sighting under this contributor
-            for sighting in contributor_sightings:
-                sighting_id = sighting[0]
-                license_plate = sighting[1]
-                global_sighting_index = sighting[13]
-                global_unique_sighting_index = sighting[14]
-
-                # Inline parts: 🌊 first (if unique), then badges
-                inline_parts = []
-                if global_unique_sighting_index is not None:
-                    inline_parts.append(f"🌊 {global_unique_sighting_index:,}")
-
-                sighting_badges = (new_badges or {}).get(sighting_id, [])
-                if sighting_badges:
-                    from badges.definitions import BADGE_BY_NAME
-
-                    for badge_name in sighting_badges:
-                        badge_def = BADGE_BY_NAME.get(badge_name)
-                        if badge_def:
-                            inline_parts.append(f"{badge_def.emoji} {badge_def.display_name}")
-
-                line = f"\n  {global_sighting_index:,} | {license_plate}"
-                if inline_parts:
-                    line += f" | {' '.join(inline_parts)}"
-
-                if len(text_builder.build_text()) + len(line) > grapheme_limit:
-                    truncated = True
-                    break
-
-                text_builder.text(line)
-
-        # Collect and upload images (max 4), skipping any missing files
-        from utils.image_processor import ImageProcessor
-
-        processor = ImageProcessor()
-        images = []
-        image_alts = []
-        for sighting in sightings[:4]:
-            image_filename = sighting[5]
-            license_plate = sighting[1]
-            borough = sighting[6]
-            preferred_name = sighting[10]
-
-            image_path = processor.get_original_path(image_filename)
-            if not os.path.exists(image_path):
-                print(f"⚠️ Missing image, skipping: {image_filename}")
-                continue
-            images.append(image_path)
-
-            alt_text = f"Fisker Ocean with plate {license_plate}"
-            if preferred_name:
-                alt_text += f" by {preferred_name}"
-            if borough:
-                alt_text += f" in {borough}"
-            image_alts.append(alt_text)
-
         embed = None
-        if images:
-            uploaded_images = [
-                self.upload_image(img, alt) for img, alt in zip(images, image_alts, strict=False)
-            ]
-            embed = models.AppBskyEmbedImages.Main(images=uploaded_images)
+        if image_path:
+            embed = models.AppBskyEmbedImages.Main(
+                images=[self.upload_image(image_path, image_alt)]
+            )
+        elif post.card:
+            embed = models.AppBskyEmbedExternal.Main(
+                external=models.AppBskyEmbedExternal.External(
+                    uri=post.card.url,
+                    title=post.card.title,
+                    description=post.card.description,
+                    thumb=self._upload_card_thumbnail(),
+                )
+            )
+        reply = None
+        if reply_to:
+            root, parent = reply_to
+            reply = models.AppBskyFeedPost.ReplyRef(
+                root=models.create_strong_ref(root), parent=models.create_strong_ref(parent)
+            )
+        return self.client.send_post(self._build_text(post), embed=embed, reply_to=reply)
 
-        response = self.client.send_post(text_builder, embed=embed)
-        return response
-
-    @staticmethod
-    def _create_progress_bar(current: int, total: int, bar_length: int = 10) -> str:
+    def publish_thread(self, posts: list[Post]) -> list:
         """
-        Create a progress bar with percentage.
+        Publish posts as a thread, each replying to the one before.
 
-        Args:
-            current: Number of items collected
-            total: Total items to collect
-            bar_length: Length of the progress bar in characters
+        A failed reply ends the thread there rather than raising, because the
+        posts before it are already public.
 
         Returns:
-            Formatted progress bar string like "1.5% █▒▒▒▒▒▒▒▒▒ (30 out of 2053)"
+            The responses of the posts that went out, the first post's first
         """
-        ratio = round(current / total, 3) if total > 0 else 0
-        percentage = ratio * 100
-        filled = int(bar_length * ratio)
-        empty = bar_length - filled
+        root = self.publish(posts[0])
+        published = [root]
+        for post in posts[1:]:
+            try:
+                published.append(self.publish(post, reply_to=(root, published[-1])))
+            except Exception as e:
+                print(f"⚠️ Thread stopped after {len(published)} of {len(posts)} posts: {e}")
+                break
+        return published
 
-        # Use filled and empty block characters
-        filled_bar = "█" * filled
-        empty_bar = "▒" * empty
-        bar = filled_bar + empty_bar
+    def _build_text(self, post: Post) -> client_utils.TextBuilder:
+        """Turn segments into rich text. Mentions that don't resolve stay plain text."""
+        builder = client_utils.TextBuilder()
+        for segment in post.segments:
+            if segment.link:
+                builder.link(segment.text, segment.link)
+            elif segment.handle:
+                try:
+                    did = self.client.get_profile(segment.handle).did
+                except Exception as e:
+                    print(f"Warning: Could not resolve handle {segment.handle}: {e}")
+                    builder.text(segment.text)
+                else:
+                    builder.mention(segment.text, did)
+            elif segment.text:
+                builder.text(segment.text)
+        return builder
 
-        return f"{percentage:.1f}% {bar} (of {total})"
+    def _upload_card_thumbnail(self):
+        """Upload the site's logo for a website card, or None: a card works without one."""
+        try:
+            response = requests.get(CARD_THUMBNAIL_URL, timeout=10)
+            response.raise_for_status()
+            return self.client.upload_blob(response.content).blob
+        except Exception as e:
+            print(f"Warning: Could not upload card thumbnail: {e}")
+            return None

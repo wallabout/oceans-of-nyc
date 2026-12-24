@@ -87,39 +87,16 @@ class MockBlueskyClient:
             uri=f"at://test.bsky.social/app.bsky.feed.post/{post_id}", cid=post_id
         )
 
-    def create_batch_sighting_post(
-        self,
-        sightings: list[dict],
-        dry_run: bool = False,
-    ) -> MockBlueskyPost | None:
-        """
-        Mock batch sighting post creation.
+    def publish(self, post, image_path: str | None = None, image_alt: str = "") -> MockBlueskyPost:
+        """Mock publishing a composed post."""
+        images = [self.upload_image(image_path, image_alt)] if image_path else None
+        response = self.create_post(post.text, images)
+        assert response is not None
+        return response
 
-        This simulates the main posting function used in the app.
-        """
-        if dry_run:
-            return None
-
-        # Generate mock text
-        text = self._generate_mock_batch_text(sightings)
-
-        # Mock image uploads
-        images = []
-        for sighting in sightings:
-            if "image_filename" in sighting:
-                images.append(
-                    self.upload_image(sighting["image_filename"], "Fisker Ocean sighting")
-                )
-
-        return self.create_post(text, images, dry_run=False)
-
-    def _generate_mock_batch_text(self, sightings: list[dict]) -> str:
-        """Generate mock batch post text."""
-        count = len(sightings)
-        if count == 1:
-            plate = sightings[0].get("license_plate", "T######C")
-            return f"New sighting: {plate}"
-        return f"New sightings: {count} Oceans spotted"
+    def publish_thread(self, posts) -> list[MockBlueskyPost]:
+        """Mock publishing a thread."""
+        return [self.publish(post) for post in posts]
 
     def get_post_count(self) -> int:
         """Get number of posts created (test helper)."""

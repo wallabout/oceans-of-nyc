@@ -1,7 +1,7 @@
 """Core database operations for sightings."""
 
 import os
-from datetime import datetime
+from datetime import date, datetime
 
 import psycopg2
 import psycopg2.extras
@@ -24,55 +24,6 @@ class SightingsDatabase:
     def _get_connection(self):
         """Get a database connection."""
         return psycopg2.connect(self.db_url)
-
-    # Arbitrary, fixed key identifying the global "Bluesky batch posting" lock.
-    # Any worker that wants to post the sightings queue must hold this lock, which
-    # guarantees only one worker is ever in the read -> post -> mark section at a
-    # time (see acquire_posting_lock).
-    POSTING_LOCK_KEY = 918273645
-
-    def acquire_posting_lock(self):
-        """
-        Try to acquire the global advisory lock that serializes Bluesky posting.
-
-        Uses a Postgres *session-level* advisory lock (pg_try_advisory_lock), which
-        is shared across every process/container connected to the same database.
-        This prevents the race where two concurrently-spawned queue processors both
-        read the same unposted sightings and each post them to Bluesky, producing
-        duplicate posts.
-
-        Returns:
-            An open connection holding the lock if it was acquired, or None if
-            another worker already holds it. When a connection is returned the
-            caller MUST later call release_posting_lock(conn). Because the lock is
-            session-scoped, Postgres releases it automatically if the connection
-            drops (e.g. the worker crashes), so the queue can never get stuck.
-        """
-        conn = self._get_connection()
-        # Autocommit so we don't hold an idle-in-transaction connection open for
-        # the (potentially several-second) duration of the Bluesky post while the
-        # advisory lock is held. The session-level lock persists regardless.
-        conn.autocommit = True
-        cursor = conn.cursor()
-        cursor.execute("SELECT pg_try_advisory_lock(%s)", (self.POSTING_LOCK_KEY,))
-        acquired = cursor.fetchone()[0]
-        if not acquired:
-            conn.close()
-            return None
-        return conn
-
-    def release_posting_lock(self, conn):
-        """
-        Release the advisory lock acquired via acquire_posting_lock and close the
-        connection. Safe to call with None.
-        """
-        if conn is None:
-            return
-        try:
-            cursor = conn.cursor()
-            cursor.execute("SELECT pg_advisory_unlock(%s)", (self.POSTING_LOCK_KEY,))
-        finally:
-            conn.close()
 
     # ==================== Contributor Operations ====================
 
@@ -560,44 +511,93 @@ class SightingsDatabase:
 
         return sightings
 
-    def get_unposted_sightings(self):
-        """
-        Get all sightings that haven't been posted yet.
+    # Every first sighting, with the gap back to the find before it. Counts follow
+    # global_sighting_index (the order sightings were reported in), the same way
+    # web/src/lib/hunt.ts counts them for the site.
+    _FIRST_SIGHTINGS_SQL = """
+        WITH finds AS (
+            SELECT sighting_id, vin, license_plate, contributor_id, preferred_name,
+                   bluesky_handle, borough, image_filename, timestamp_et,
+                   global_sighting_index, global_unique_sighting_index,
+                   ocean_points, rolling_first_sighting_rate, contributor_sighting_index,
+                   LAG(timestamp_et) OVER (ORDER BY global_sighting_index) AS previous_find_at,
+                   global_sighting_index - 1
+                       - LAG(global_sighting_index) OVER (ORDER BY global_sighting_index)
+                       AS sightings_since_previous_find
+            FROM sightings_export
+            WHERE vehicle_sighting_index = 1 AND vin IS NOT NULL
+        )
+        SELECT finds.*, s.post_uri, o.tlc_debut_on,
+               (SELECT MIN(first_reported_on::date) FROM tlc_vehicles) AS tlc_tracking_began_on
+        FROM finds
+        JOIN sightings s ON s.id = finds.sighting_id
+        LEFT JOIN ocean_findability o ON o.vin = finds.vin
+    """
 
-        Returns tuples with contributor info:
-        (id, license_plate, created_at, latitude, longitude, image_filename, borough, created_at,
-         post_uri, contributor_id, preferred_name, bluesky_handle, phone_number,
-         global_sighting_index, global_unique_sighting_index,
-         contributor_sighting_index, contributor_unique_sighting_index)
-        """
+    def _fetch_dicts(self, query: str, params: tuple = ()) -> list[dict]:
         conn = self._get_connection()
-        cursor = conn.cursor()
+        try:
+            cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+        finally:
+            conn.close()
 
-        cursor.execute("""
-            SELECT s.id, s.license_plate, s.created_at, s.latitude, s.longitude, s.image_filename,
-                   s.borough, s.created_at, s.post_uri, s.contributor_id,
-                   c.preferred_name, c.bluesky_handle, c.phone_number,
-                   se.global_sighting_index, se.global_unique_sighting_index,
-                   se.contributor_sighting_index, se.contributor_unique_sighting_index
-            FROM sightings s
-            LEFT JOIN contributors c ON s.contributor_id = c.id
-            LEFT JOIN sightings_export se ON se.sighting_id = s.id
+    def get_unposted_first_sightings(self, max_age_hours: int = 48) -> list[dict]:
+        """
+        Get newly found Oceans that haven't been announced yet, oldest first.
+
+        Repeat sightings are never announced. The age limit keeps an old repeat
+        from being announced as a new find if the sighting before it is deleted
+        or corrected to another plate, which makes the repeat the first one.
+
+        Returns:
+            Dicts with sighting_id, vin, license_plate, contributor_id,
+            preferred_name, bluesky_handle, borough, image_filename, timestamp_et,
+            global_sighting_index, global_unique_sighting_index, ocean_points,
+            rolling_first_sighting_rate (over the 400 sightings before it),
+            contributor_sighting_index (the contributor's running total),
+            post_uri, tlc_debut_on, tlc_tracking_began_on (the first TLC import:
+            an Ocean that debuted then was already on the road), previous_find_at
+            and sightings_since_previous_find (repeat sightings in between). The
+            last two are None for the very first find.
+        """
+        return self._fetch_dicts(
+            self._FIRST_SIGHTINGS_SQL
+            + """
             WHERE s.post_uri IS NULL
+              AND s.created_at::timestamptz > NOW() - make_interval(hours => %s)
               AND (s.posting_claimed_at IS NULL OR s.posting_claimed_at < NOW() - INTERVAL '2 minutes')
-            ORDER BY s.created_at ASC
-        """)
+            ORDER BY finds.global_sighting_index
+            """,
+            (max_age_hours,),
+        )
 
-        sightings = cursor.fetchall()
-        conn.close()
+    def get_first_sighting(self, sighting_id: int | None = None) -> dict | None:
+        """
+        Get one first sighting, posted or not: the given one, or the latest.
 
-        return sightings
+        Returns:
+            A dict as in get_unposted_first_sightings, or None if the sighting
+            doesn't exist or wasn't the first of its vehicle.
+        """
+        rows = self._fetch_dicts(
+            self._FIRST_SIGHTINGS_SQL
+            + """
+            WHERE %s::int IS NULL OR finds.sighting_id = %s::int
+            ORDER BY finds.global_sighting_index DESC
+            LIMIT 1
+            """,
+            (sighting_id, sighting_id),
+        )
+        return rows[0] if rows else None
 
     def claim_sightings_for_posting(self, sighting_ids: list[int]) -> list[int]:
         """
         Atomically claim a set of sightings before posting them to Bluesky.
 
         A single UPDATE ... RETURNING is atomic even under connection pooling
-        (unlike the session-level posting advisory lock), so this is what
+        (unlike a session-level advisory lock), so this is what
         actually prevents two concurrent workers from posting the same batch:
         only the worker that wins the claim on a given sighting should post it.
 
@@ -677,33 +677,94 @@ class SightingsDatabase:
         conn.commit()
         conn.close()
 
-    def mark_batch_as_posted(self, sighting_ids: list[int], post_uri: str):
-        """
-        Mark multiple sightings as posted by setting the same post URI.
+    # ==================== Daily Posts ====================
 
-        Args:
-            sighting_ids: List of sighting IDs
-            post_uri: The Bluesky post URI
+    def claim_daily_post(self, kind: str, post_date: date) -> bool:
         """
-        if not sighting_ids:
-            return
+        Atomically claim the one post of this kind for a day.
 
+        Returns:
+            True if the caller should post it, False if it already went out or
+            another worker claimed it in the last 10 minutes.
+        """
         conn = self._get_connection()
-        cursor = conn.cursor()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO daily_posts (kind, post_date) VALUES (%s, %s)
+                ON CONFLICT (kind, post_date) DO UPDATE SET claimed_at = NOW()
+                WHERE daily_posts.post_uri IS NULL
+                  AND daily_posts.claimed_at < NOW() - INTERVAL '10 minutes'
+                RETURNING kind
+                """,
+                (kind, post_date),
+            )
+            claimed = cursor.fetchone() is not None
+            conn.commit()
+            return claimed
+        finally:
+            conn.close()
 
-        # Only claim rows that are still unposted. Combined with the posting
-        # advisory lock this is belt-and-suspenders against ever overwriting a
-        # post_uri that another worker already set.
-        cursor.execute(
+    def finish_daily_post(self, kind: str, post_date: date, post_uri: str | None):
+        """Record a claimed daily post's URI, or give the claim up if it failed (None)."""
+        conn = self._get_connection()
+        try:
+            cursor = conn.cursor()
+            if post_uri:
+                cursor.execute(
+                    "UPDATE daily_posts SET post_uri = %s WHERE kind = %s AND post_date = %s",
+                    (post_uri, kind, post_date),
+                )
+            else:
+                cursor.execute(
+                    "DELETE FROM daily_posts "
+                    "WHERE kind = %s AND post_date = %s AND post_uri IS NULL",
+                    (kind, post_date),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_daily_recap(self, day: date) -> list[dict]:
+        """
+        Get everyone who submitted sightings on an ET calendar day, busiest first.
+
+        Returns:
+            Dicts with contributor_id, preferred_name, bluesky_handle,
+            sighting_count, first_sighting_count and badges (names, earned that day)
+        """
+        contributors = self._fetch_dicts(
             """
-            UPDATE sightings SET post_uri = %s
-            WHERE id = ANY(%s) AND post_uri IS NULL
-        """,
-            (post_uri, sighting_ids),
+            SELECT contributor_id, preferred_name, bluesky_handle,
+                   COUNT(*) AS sighting_count,
+                   COUNT(*) FILTER (WHERE vehicle_sighting_index = 1) AS first_sighting_count
+            FROM sightings_export
+            WHERE timestamp_et::date = %s
+            GROUP BY contributor_id, preferred_name, bluesky_handle
+            ORDER BY sighting_count DESC, first_sighting_count DESC, contributor_id
+            """,
+            (day,),
         )
-
-        conn.commit()
-        conn.close()
+        # A badge counts on the day of the sighting that earned it, as on the site,
+        # so backfilling a new badge doesn't flood the next recap.
+        badges = self._fetch_dicts(
+            """
+            SELECT cb.contributor_id, cb.badge_name
+            FROM contributors_badges cb
+            JOIN sightings s ON s.id = cb.sighting_id
+            WHERE (s.created_at::timestamptz AT TIME ZONE 'America/New_York')::date = %s
+            ORDER BY s.created_at, cb.badge_name
+            """,
+            (day,),
+        )
+        for contributor in contributors:
+            contributor["badges"] = [
+                b["badge_name"]
+                for b in badges
+                if b["contributor_id"] == contributor["contributor_id"]
+            ]
+        return contributors
 
     # ==================== Photo Tag Operations ====================
 
@@ -818,16 +879,31 @@ class SightingsDatabase:
 
     # ==================== Statistics ====================
 
-    def get_unique_sighted_count(self) -> int:
-        """Get the count of unique license plates that have been sighted."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
+    def get_ocean_progress(self, as_of: date | None = None) -> dict[str, int]:
+        """
+        Get how many Oceans have been found out of those there are to find.
 
-        cursor.execute("SELECT COUNT(DISTINCT license_plate) FROM sightings")
-        count = cursor.fetchone()[0]
-        conn.close()
+        Both numbers count vehicles (VINs), so found never counts a re-plated
+        Ocean twice and total - found is exactly how many are left.
 
-        return count
+        Args:
+            as_of: Count only Oceans found by the end of this ET day, e.g. for a
+                recap posted the next morning. The total is always today's.
+
+        Returns:
+            Dict with found and total
+        """
+        return self._fetch_dicts(
+            """
+            SELECT COUNT(*) FILTER (
+                       WHERE first_sighted_on <= COALESCE(%s::date, first_sighted_on)
+                   ) AS found,
+                   COUNT(*) AS total
+            FROM ocean_findability
+            WHERE is_findable
+            """,
+            (as_of,),
+        )[0]
 
     def get_unique_posted_count(self) -> int:
         """Get the count of unique license plates that have been posted."""
@@ -856,18 +932,50 @@ class SightingsDatabase:
 
         return count
 
-    def get_findable_ocean_count(self) -> int:
-        """Get count of Oceans still there to find: active in the latest TLC
-        snapshot, or sighted at least once. Unsighted inactive Oceans are left
-        out. This is the denominator for "X of Y Oceans found"."""
-        conn = self._get_connection()
-        cursor = conn.cursor()
+    def get_tlc_changes(self) -> dict | None:
+        """
+        Get the Oceans that joined or left the TLC registry in the latest snapshot.
 
-        cursor.execute("SELECT COUNT(*) FROM ocean_findability WHERE is_findable")
-        count = cursor.fetchone()[0]
-        conn.close()
+        Compares it with the snapshot before it, as recorded in tlc_vehicle_history
+        (days when the import failed have no snapshot). An Ocean that drops out and
+        later returns is not reported as added: its debut date doesn't change.
 
-        return count
+        Returns:
+            Dict with snapshot_date, added and retired (lists of dicts with vin,
+            license_plate and sighting_count), or None without two snapshots
+        """
+        dates = self._fetch_dicts("""
+            WITH latest AS (
+                SELECT MAX(most_recently_reported_on::date) AS snapshot_date FROM tlc_vehicles
+            )
+            SELECT l.snapshot_date, MAX(h.date::date) AS previous_date
+            FROM latest l
+            JOIN tlc_vehicle_history h ON h.date::date < l.snapshot_date
+            GROUP BY l.snapshot_date
+        """)
+        if not dates:
+            return None
+        snapshot_date, previous_date = dates[0]["snapshot_date"], dates[0]["previous_date"]
+
+        oceans = self._fetch_dicts(
+            """
+            SELECT o.vin, o.is_active,
+                   (SELECT t.license_plate FROM tlc_vehicles t WHERE t.vin = o.vin
+                    ORDER BY t.most_recently_reported_on DESC, t.first_reported_on DESC
+                    LIMIT 1) AS license_plate,
+                   (SELECT COUNT(*) FROM sightings s WHERE s.vin = o.vin) AS sighting_count
+            FROM ocean_findability o
+            WHERE (o.is_active AND o.tlc_debut_on = %s)
+               OR (NOT o.is_active AND o.last_reported_on = %s)
+            ORDER BY sighting_count DESC, license_plate
+            """,
+            (snapshot_date, previous_date),
+        )
+        return {
+            "snapshot_date": snapshot_date,
+            "added": [o for o in oceans if o["is_active"]],
+            "retired": [o for o in oceans if not o["is_active"]],
+        }
 
     def get_tlc_vehicle_by_plate(self, license_plate: str):
         """Get TLC vehicle information by license plate from tlc_vehicles.

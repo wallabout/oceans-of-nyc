@@ -223,13 +223,15 @@ docs-serve:
 
 # ==================== Modal Specific ====================
 
-# Post a batch of sightings (via Modal)
-modal-post SIZE="4":
-    uv run modal run modal_app.py::post_batch --batch-size={{SIZE}}
+# Announce any new Oceans not yet posted (via Modal)
+modal-post *ARGS:
+    uv run modal run modal_app.py --command=post {{ARGS}}
 
-# Post in dry-run mode
-modal-post-dry SIZE="4":
-    uv run modal run modal_app.py::post_batch --batch-size={{SIZE}} --dry-run=true
+# Print the posts Modal would make, without posting
+modal-post-dry:
+    uv run modal run modal_app.py --command=post --dry-run
+    uv run modal run modal_app.py --command=post-recap --dry-run
+    uv run modal run modal_app.py --command=post-tlc --dry-run
 
 # Get database statistics
 modal-stats:

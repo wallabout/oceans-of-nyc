@@ -1,7 +1,8 @@
 """
 Modal app for automated Bluesky posting of Fisker Ocean sightings.
 
-This serverless app runs scheduled batch posts to Bluesky.
+This serverless app announces newly found Oceans on Bluesky as they come in, and
+posts a daily recap and TLC registry update.
 Images are stored in a Modal volume for persistent access.
 """
 
@@ -67,6 +68,42 @@ IMAGES_PATH = f"{VOLUME_PATH}/images"
 TLC_PATH = f"{VOLUME_PATH}/tlc"
 
 
+def refresh_website():
+    """
+    Regenerate the site's data and trigger a rebuild of its static pages.
+
+    Failures are logged, never raised, so callers carry on without it.
+    """
+    import os
+
+    from web.generate_data import generate_web_data as gen_web_data
+
+    try:
+        print("🔄 Triggering web data generation...")
+        result = gen_web_data(upload_to_r2=True)
+        oceans = result["oceans"]
+        if oceans["status"] == "success":
+            print(f"✓ Web data updated: {oceans['sighted']}/{oceans['total']} vehicles")
+        else:
+            print(f"⚠️ Web data generation failed: {result}")
+    except Exception as e:
+        print(f"⚠️ Failed to generate web data: {e}")
+
+    # Trigger Cloudflare Pages rebuild so static vehicle pages pick up new data
+    deploy_hook_url = os.getenv("CLOUDFLARE_PAGES_DEPLOY_HOOK_URL")
+    if deploy_hook_url:
+        try:
+            import requests as _requests
+
+            resp = _requests.post(deploy_hook_url, timeout=10)
+            if resp.ok:
+                print("✓ Cloudflare Pages rebuild triggered")
+            else:
+                print(f"⚠️ Deploy hook returned {resp.status_code}")
+        except Exception as e:
+            print(f"⚠️ Failed to trigger Pages rebuild: {e}")
+
+
 def run_post_submission_hooks(
     plate: str,
     contributor_id: int,
@@ -84,7 +121,7 @@ def run_post_submission_hooks(
 
     Handles:
     - Web data regeneration (vehicles.json, badges.json)
-    - Batch post trigger checking
+    - Announcing first sightings on Bluesky
     - Admin email notifications (for non-admin contributors)
 
     Args:
@@ -101,7 +138,6 @@ def run_post_submission_hooks(
 
     from database import SightingsDatabase
     from utils.sighting_confirmation import get_confirmation_data
-    from web.generate_data import generate_web_data as gen_web_data
 
     db = SightingsDatabase()
 
@@ -117,39 +153,15 @@ def run_post_submission_hooks(
         vehicle = db.get_tlc_vehicle_by_plate(plate)
         vin = vehicle.get("vin") if vehicle else None
 
-    # 1. Regenerate web data (sightings + badges)
+    # 1. Regenerate web data and rebuild the site
+    refresh_website()
+
+    # 2. Announce the Ocean on Bluesky if this was its first sighting
     try:
-        print("🔄 Triggering web data generation...")
-        result = gen_web_data(upload_to_r2=True)
-        oceans = result["oceans"]
-        if oceans["status"] == "success":
-            print(f"✓ Web data updated: {oceans['sighted']}/{oceans['total']} vehicles")
-        else:
-            print(f"⚠️ Web data generation failed: {result}")
-    except Exception as e:
-        print(f"⚠️ Failed to generate web data: {e}")
-
-    # 1b. Trigger Cloudflare Pages rebuild so static vehicle pages pick up new data
-    deploy_hook_url = os.getenv("CLOUDFLARE_PAGES_DEPLOY_HOOK_URL")
-    if deploy_hook_url:
-        try:
-            import requests as _requests
-
-            resp = _requests.post(deploy_hook_url, timeout=10)
-            if resp.ok:
-                print("✓ Cloudflare Pages rebuild triggered")
-            else:
-                print(f"⚠️ Deploy hook returned {resp.status_code}")
-        except Exception as e:
-            print(f"⚠️ Failed to trigger Pages rebuild: {e}")
-
-    # 2. Check and trigger batch post
-    try:
-        print("🔍 Checking if batch post should be triggered...")
         process_sightings_queue.spawn()
-        print("✓ Sightings queue check spawned")
+        print("✓ New Ocean check spawned")
     except Exception as e:
-        print(f"⚠️ Failed to trigger batch post check: {e}")
+        print(f"⚠️ Failed to spawn new Ocean check: {e}")
 
     # 3. Send admin notification for non-admin contributors
     if notify and contributor_id != 1:
@@ -208,7 +220,7 @@ def process_sighting_background(
     It handles:
     - Uploading the web-optimized image to R2
     - Regenerating vehicles.json
-    - Checking if a batch post should be triggered
+    - Announcing the Ocean on Bluesky if it's a first sighting
     - Sending admin notification for non-admin contributors
 
     Args:
@@ -271,7 +283,7 @@ def process_sighting_background(
         if sighting:
             borough = sighting.get("borough")
 
-    # 3. Run post-submission hooks (web data, batch post, notification)
+    # 3. Run post-submission hooks (web data, Bluesky, notification)
     run_post_submission_hooks(
         plate=plate,
         contributor_id=contributor_id,
@@ -416,161 +428,175 @@ def process_sms_message(
     image=image,
     secrets=secrets,
     volumes={VOLUME_PATH: volume},
-    schedule=modal.Cron("0 22 * * *"),  # Run daily at 10 PM UTC (6 PM ET) as backup
 )
 def process_sightings_queue(dry_run: bool = False):
     """
-    Check for unposted sightings and post batches until conditions are no longer met.
+    Announce newly found Oceans on Bluesky, one post each, oldest first.
 
-    Posts if:
-    - 4 or more sightings are waiting, OR
-    - Oldest sighting has been waiting 24+ hours
-
-    Triggered after each sighting is confirmed (via .spawn()) and as a daily backup.
+    Only a vehicle's first sighting gets a post; repeats are summed up in the
+    daily recap. Spawned after every confirmed sighting, and by the scheduled
+    posts as a backup for any announcement that failed.
 
     Args:
-        dry_run: If True, only show what would be posted without actually posting
+        dry_run: If True, only print the posts
     """
     import os
+    import time
     from datetime import datetime
 
     from database import SightingsDatabase
-    from post.batch_trigger import should_trigger_batch_post
     from post.bluesky import BlueskyClient
+    from post.compose import compose_first_sighting
+    from utils.image_processor import ImageProcessor
 
-    print(f"🔍 Checking sightings queue at {datetime.now()} (dry_run={dry_run})")
-    os.makedirs(IMAGES_PATH, exist_ok=True)
-    volume.reload()  # Ensure we see the latest committed files from other containers
+    print(f"🔍 Checking for new Oceans at {datetime.now()} (dry_run={dry_run})")
 
     db = SightingsDatabase()
-    total_posted = 0
+    finds = db.get_unposted_first_sightings()
+    if not finds:
+        print("✓ No new Oceans to announce")
+        return {"posted": 0, "message": "No new Oceans to announce"}
 
-    # Serialize posting across all containers with a Postgres advisory lock.
-    # process_sightings_queue is spawned after every confirmed sighting and also
-    # runs as a daily cron, so multiple invocations can overlap. Without this lock
-    # two workers can both read the same unposted sightings and each post them to
-    # Bluesky, producing duplicate posts. A non-blocking try-lock means a second
-    # worker simply exits; the holder loops below and drains everything, and the
-    # daily backup covers anything left. (dry_run posts nothing, so it skips the
-    # lock and never blocks a real post.)
-    lock_conn = None
-    if not dry_run:
-        lock_conn = db.acquire_posting_lock()
-        if lock_conn is None:
-            print("🔒 Another worker holds the posting lock; exiting to avoid duplicate posts")
-            return {"posted": 0, "message": "Another worker is processing the queue"}
+    volume.reload()  # Ensure we see the latest committed files from other containers
+    processor = ImageProcessor(volume_path=VOLUME_PATH)
+    client = None
+    posted = 0
 
-    try:
-        while True:
-            unposted = db.get_unposted_sightings()
+    for i, find in enumerate(finds):
+        sighting_id = find["sighting_id"]
+        # Leave out finds still to be announced, so each post counts down by one
+        progress = db.get_ocean_progress()
+        progress["found"] -= len(finds) - 1 - i
+        post = compose_first_sighting(find, progress)
+        print(f"\n{post.text}\n")
+        if dry_run:
+            continue
 
-            if not unposted:
-                print("✓ No unposted sightings found")
-                break
+        # Overlapping workers can read the same find. The claim is atomic, so only
+        # one of them posts it (see the posting_claimed_at migration).
+        if not db.claim_sightings_for_posting([sighting_id]):
+            print(f"🔒 Another worker already claimed sighting {sighting_id}; skipping")
+            continue
 
-            if not should_trigger_batch_post(unposted):
-                print(f"✗ Conditions not met: {len(unposted)} sighting(s) waiting")
-                break
-
-            sightings_to_post = unposted[:4]
-            sighting_ids = [s[0] for s in sightings_to_post]
-
-            # Atomically claim this batch before doing any slow work (image wait,
-            # Bluesky upload). The posting advisory lock above is only a cheap
-            # fast-path -- it's a session-level lock, which silently stops being
-            # exclusive under a connection pooler (see the posting_claimed_at
-            # migration for details), so this claim is the actual guarantee that
-            # two concurrent workers never post the same sightings.
-            if not dry_run:
-                claimed_ids = db.claim_sightings_for_posting(sighting_ids)
-                if set(claimed_ids) != set(sighting_ids):
-                    print(
-                        f"🔒 Another worker already claimed "
-                        f"{len(sighting_ids) - len(claimed_ids)} sighting(s) in this "
-                        "batch; skipping to avoid a duplicate post"
-                    )
-                    if claimed_ids:
-                        db.release_sighting_claims(claimed_ids)
-                    break
-
-            plates = [s[1] for s in sightings_to_post]
-            contributors = set(s[9] for s in sightings_to_post if s[9])
-            unique_sighted = db.get_unique_sighted_count()
-            total_fiskers = db.get_findable_ocean_count()
-
-            print(f"\n📊 Batch ({len(sightings_to_post)} sighting(s)):")
-            print(f"   Plates: {', '.join(plates)}")
-            print(f"   Contributors: {len(contributors)}")
-            print(f"   Progress: {unique_sighted}/{total_fiskers}")
-
-            # Wait for images to become available on the volume.
-            # A race condition can occur when the 4th sighting's webhook has written
-            # to the DB but hasn't committed its image to the volume yet.
-            import time
-
-            from utils.image_processor import ImageProcessor
-
-            processor = ImageProcessor(volume_path=VOLUME_PATH)
-            missing_filenames = [
-                s[5]
-                for s in sightings_to_post
-                if s[5] and not os.path.exists(processor.get_original_path(s[5]))
-            ]
-            if missing_filenames:
-                print(f"⏳ Waiting for {len(missing_filenames)} image(s): {missing_filenames}")
-                for attempt in range(6):  # up to ~30 seconds
+        try:
+            # The photo may not be committed to the volume yet; wait up to ~30 seconds.
+            image_path = None
+            if find["image_filename"]:
+                image_path = processor.get_original_path(find["image_filename"])
+                for _ in range(6):
+                    if os.path.exists(image_path):
+                        break
+                    print(f"⏳ Waiting for image {find['image_filename']}")
                     time.sleep(5)
                     volume.reload()
-                    missing_filenames = [
-                        f
-                        for f in missing_filenames
-                        if not os.path.exists(processor.get_original_path(f))
-                    ]
-                    if not missing_filenames:
-                        print("✓ All images now available")
-                        break
-                    print(f"   Still waiting ({attempt + 1}/6): {missing_filenames}")
-                if missing_filenames:
-                    print(
-                        f"⚠️ Proceeding without {len(missing_filenames)} image(s): {missing_filenames}"
-                    )
+                if not os.path.exists(image_path):
+                    print(f"⚠️ Posting without missing image {find['image_filename']}")
+                    image_path = None
 
-            if dry_run:
-                print("🔍 DRY RUN - not posting")
-                return {
-                    "posted": 0,
-                    "message": f"Dry run: would post {len(sightings_to_post)} sightings",
-                    "plates": plates,
-                    "contributors": len(contributors),
-                }
+            alt = f"Fisker Ocean with plate {find['license_plate']}"
+            if find["preferred_name"]:
+                alt += f" by {find['preferred_name']}"
+            if find["borough"]:
+                alt += f" in {find['borough']}"
 
-            try:
-                new_badges = db.get_badges_for_sightings(sighting_ids)
-                client = BlueskyClient()
-                response = client.create_batch_sighting_post(
-                    sightings=sightings_to_post,
-                    unique_sighted=unique_sighted,
-                    total_fiskers=total_fiskers,
-                    new_badges=new_badges,
-                )
+            client = client or BlueskyClient()
+            response = client.publish(post, image_path=image_path, image_alt=alt)
+        except Exception as e:
+            print(f"❌ Error announcing sighting {sighting_id}: {e}")
+            import traceback
 
-                db.mark_batch_as_posted(sighting_ids, response.uri)
-                total_posted += len(sighting_ids)
+            traceback.print_exc()
+            db.release_sighting_claims([sighting_id])
+            return {"posted": posted, "error": str(e)}
 
-                print(f"✓ Posted {len(sighting_ids)} sighting(s), URI: {response.uri}")
+        db.mark_as_posted(sighting_id, response.uri)
+        posted += 1
+        print(f"✓ Announced {find['license_plate']}: {response.uri}")
 
-            except Exception as e:
-                print(f"❌ Error posting batch: {e}")
-                import traceback
+    return {"posted": posted, "message": f"Announced {posted} new Ocean(s)"}
 
-                traceback.print_exc()
-                if not dry_run:
-                    db.release_sighting_claims(sighting_ids)
-                return {"posted": total_posted, "error": str(e)}
-    finally:
-        db.release_posting_lock(lock_conn)
 
-    return {"posted": total_posted, "message": f"Posted {total_posted} sighting(s)"}
+# More registry changes than this in one day means a broken TLC export (e.g. a
+# truncated download), not that many Oceans really coming or going.
+MAX_DAILY_TLC_CHANGES = 100
+
+
+@app.function(
+    image=image,
+    secrets=secrets,
+    # One schedule for both posts, because Modal's Starter plan caps an account's
+    # crons. The TLC import runs at 7 AM UTC, well before noon in New York.
+    schedule=modal.Cron("0 9,12 * * *", timezone="America/New_York"),
+)
+def post_daily_update(kind: str | None = None, dry_run: bool = False):
+    """
+    Post the scheduled daily posts: yesterday's recap at 9 AM ET, and the TLC
+    registry changes at noon ET. A day with nothing to report gets no post.
+
+    Args:
+        kind: "recap" or "tlc". Defaults to whichever the time of day calls for.
+        dry_run: If True, only print the post
+    """
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from database import SightingsDatabase
+    from post.bluesky import BlueskyClient
+    from post.compose import compose_daily_recap, compose_tlc_update
+
+    now = datetime.now(ZoneInfo("America/New_York"))
+    kind = kind or ("recap" if now.hour < 12 else "tlc")
+    if kind not in ("recap", "tlc"):
+        raise ValueError(f"Unknown daily post: {kind}")
+
+    # Backup for any new Ocean whose announcement failed
+    if not dry_run:
+        process_sightings_queue.spawn()
+
+    db = SightingsDatabase()
+    if kind == "recap":
+        post_date = now.date() - timedelta(days=1)
+        contributors = db.get_daily_recap(post_date)
+        if not contributors:
+            print(f"✓ No sightings on {post_date}; nothing to recap")
+            return {"posted": False, "message": "No sightings"}
+        progress = db.get_ocean_progress(as_of=post_date)
+        thread = compose_daily_recap(post_date, contributors, progress)
+    else:
+        post_date = now.date()
+        changes = db.get_tlc_changes()
+        if not changes or changes["snapshot_date"] != post_date:
+            print(f"⚠️ No TLC snapshot for {post_date}; skipping")
+            return {"posted": False, "message": "No TLC snapshot today"}
+        added, retired = changes["added"], changes["retired"]
+        if not added and not retired:
+            print("✓ No Oceans added or retired today")
+            return {"posted": False, "message": "No TLC changes"}
+        if max(len(added), len(retired)) > MAX_DAILY_TLC_CHANGES:
+            print(f"⚠️ {len(added)} added, {len(retired)} retired: bad TLC export? Skipping")
+            return {"posted": False, "message": "Implausible TLC changes"}
+        thread = [compose_tlc_update(added, retired, db.get_ocean_progress())]
+
+    for post in thread:
+        print(f"\n{post.text}\n")
+    if dry_run:
+        return {"posted": False, "message": "Dry run"}
+
+    if not db.claim_daily_post(kind, post_date):
+        print(f"🔒 The {kind} post for {post_date} already went out")
+        return {"posted": False, "message": "Already posted"}
+
+    try:
+        published = BlueskyClient().publish_thread(thread)
+    except Exception:
+        db.finish_daily_post(kind, post_date, None)
+        raise
+
+    # Once the first post is out, the day counts as posted even if a reply failed
+    uri = published[0].uri
+    db.finish_daily_post(kind, post_date, uri)
+    print(f"✓ Posted {kind} for {post_date} ({len(published)} of {len(thread)} posts): {uri}")
+    return {"posted": True, "uri": uri, "posts": len(published)}
 
 
 @app.function(
@@ -832,7 +858,7 @@ def web_submission_webhook():
 
             conf = get_confirmation_data(db, plate, contributor_id, vin, sighting_id)
 
-            # Run post-submission hooks (web data, batch post, notification)
+            # Run post-submission hooks (web data, Bluesky, notification)
             if not defer_hooks:
                 run_post_submission_hooks(
                     plate=plate,
@@ -1388,6 +1414,9 @@ def update_tlc_vehicles():
         print(f"  Cumulative unique Fisker vehicles: {result['global_count']:,}")
         print(f"  Timestamp: {result['timestamp']}")
         print(f"{'=' * 60}")
+
+        # Gives newly added Oceans a page before the noon TLC post links to them
+        refresh_website()
 
         return result
 
@@ -2627,7 +2656,9 @@ def main(
     Usage:
         modal run modal_app.py --command=test
         modal run modal_app.py --command=stats
-        modal run modal_app.py --command=post --dry-run=true
+        modal run modal_app.py --command=post --dry-run=true  # announce new Oceans
+        modal run modal_app.py --command=post-recap --dry-run=true  # yesterday's recap
+        modal run modal_app.py --command=post-tlc --dry-run=true  # today's TLC changes
         modal run modal_app.py --command=upload --file=path/to/image.jpg
         modal run modal_app.py --command=sync-images
         modal run modal_app.py --command=update-tlc
@@ -2652,6 +2683,8 @@ def main(
 
     if command == "post":
         process_sightings_queue.remote(dry_run=dry_run)
+    elif command in ("post-recap", "post-tlc"):
+        post_daily_update.remote(kind=command.removeprefix("post-"), dry_run=dry_run)
     elif command == "upload":
         if not file:
             print("✗ Error: --file is required for upload command")
@@ -2753,6 +2786,6 @@ def main(
     else:
         print(f"Unknown command: {command}")
         print(
-            "Available commands: post, upload, sync-images, update-tlc, generate-web-data, "
+            "Available commands: post, post-recap, post-tlc, upload, sync-images, update-tlc, generate-web-data, "
             "cleanup-r2, backfill-badge-sightings, backfill-badges, repair-phantoms, recover-images, eval-plate-ocr"
         )

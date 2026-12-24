@@ -1,95 +1,87 @@
 # Post Module
 
-This module handles posting sightings to Bluesky with images and formatted text.
+What gets posted to Bluesky, and how.
+
+| Post | When | Links to |
+| --- | --- | --- |
+| **New Ocean** | As soon as a vehicle's first sighting is confirmed | The Ocean's page, plus the contributor's if they have no Bluesky handle |
+| **Daily recap** | 9 AM ET, for the previous day; spotters that don't fit continue in replies | `/feed` card, contributor pages |
+| **TLC update** | Noon ET, if Oceans were added or retired since the last snapshot | `/vehicles` card, each Ocean's page |
+
+Oceans already on the road at the first TLC import (Dec 4, 2025) have no known
+debut; their posts say "entered the fleet > 1 year ago".
+
+Repeat sightings don't get their own post; they count toward the recap. A day
+with nothing to report gets no recap or TLC update.
+
+## Examples
+
+```
+🌊 New Ocean sighting!
+📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
+
+T123456C
+- spotted by Andy in Queens, their 412th sighting
+- entered the fleet 4 months, 11 days ago
+
+17.8 ◎p earned (5.6% 🌊 lately)
+
+since the last 🌊
+- 36 sightings
+- 2 days, 4 hours
+```
+
+```
+📅 Oceans of NYC - day 384
+13 sightings from 2 spotters, 1 new Ocean
+
+12 x @spotter.bsky.social, 🌊 1 new | 🎖️ 50 Club
+1 x Andy
+
+📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
+```
+
+```
+🚕 Today's TLC registry update
+
+🆕 1 Ocean added
+T000001C
+
+👋 2 Oceans retired
+T000002C (seen 4x), T000003C (never found)
+
+📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
+```
+
+Below 90% found the bar is a plain one, a block per 10%. From 90% it zooms in:
+`██` stands for the first 90%, then one `▰` (found) or `▱` (to find) per percent.
+Retired Oceans that nobody found leave the total; see the `ocean_findability` view.
+
+## Previewing
+
+```bash
+# Print each kind of post from current data (only needs DATABASE_URL)
+uv run python main.py preview-posts
+
+# Dry-run the deployed functions
+uv run modal run modal_app.py --command=post --dry-run
+uv run modal run modal_app.py --command=post-recap --dry-run
+uv run modal run modal_app.py --command=post-tlc --dry-run
+```
+
+## Module Structure
+
+- `compose.py` - Builds each post's text, links and card. Pure, so it's easy to test.
+- `bluesky.py` - `BlueskyClient`: login, image compression, publishing a composed post.
+
+Scheduling lives in `modal_app.py` (`process_sightings_queue`, `post_daily_update`).
 
 ## Setup
 
-Create an app password in Bluesky:
-1. Go to [Settings > App Passwords](https://bsky.app/settings/app-passwords)
-2. Create a new app password
-3. Add credentials to your `.env` file:
+Create an app password in [Bluesky's settings](https://bsky.app/settings/app-passwords)
+(not your account password) and add it to `.env`:
 
 ```bash
 BLUESKY_HANDLE=your-handle.bsky.social
 BLUESKY_PASSWORD=your-app-password
 ```
-
-**Note:** Use the app password, not your account password.
-
-## Features
-
-- **Image Compression** - Automatically compresses images to meet Bluesky's 976KB limit
-- **Alt Text** - Generates descriptive alt text for accessibility
-- **Multi-Image Posts** - Posts both sighting photo and map image
-- **Rich Text Formatting** - Creates formatted posts with emojis and data
-- **Error Handling** - Robust error handling and retry logic
-
-## Usage
-
-### Initialize Client
-
-```python
-from post.bluesky import BlueskyClient
-
-client = BlueskyClient()
-```
-
-### Create a Simple Post
-
-```python
-response = client.create_post("Hello from Oceans of NYC!")
-print(f"Posted: {response.uri}")
-```
-
-### Create a Sighting Post
-
-```python
-from database import SightingsDatabase
-
-db = SightingsDatabase()
-
-# Get unposted sightings
-sightings = db.get_unposted_sightings()
-
-# Get statistics
-unique_sighted = db.get_unique_sighted_count()
-total_fiskers = db.get_tlc_vehicle_count()
-contributor_stats = db.get_all_contributor_sighting_counts()
-
-# Post one or more sightings (max 4)
-response = client.create_batch_sighting_post(
-    sightings=sightings[:4],  # Up to 4 sightings
-    unique_sighted=unique_sighted,
-    total_fiskers=total_fiskers,
-    contributor_stats=contributor_stats,
-)
-
-print(f"Posted: {response.uri}")
-```
-
-## Post Format
-
-All posts now use a unified batch format that shows contributor statistics:
-
-```
-🌊 +2 sightings in the last 24 hours
-🚗 T744480C, T720313C
-📈 3.2% ▒▒▒▒▒▒▒▒▒▒ (67 out of 2093)
-
-* Airlineflyer.net +2 → 16
-* Andy +1 → 4
-* Sam +1 → 55
-```
-
-**Format Details:**
-- **Header**: Number of sightings in this post
-- **Plates**: Comma-separated list of license plates
-- **Progress**: Percentage with progress bar showing unique vehicles spotted vs total TLC fleet
-- **Contributors**: Each contributor shows:
-  - `+N` = sightings in this post
-  - `→ Total` = all-time total sightings by this contributor
-
-## Module Structure
-
-- `bluesky.py` - BlueskyClient class for API interactions
-- `__init__.py` - Public API exports

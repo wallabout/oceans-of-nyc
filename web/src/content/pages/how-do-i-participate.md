@@ -40,7 +40,7 @@ Either way, once it's in you'll see where your sighting landed: which number it 
 
 ## Follow along on Bluesky
 
-Every sighting gets posted publicly, so the liveliest way to follow the hunt is on Bluesky:
+Every newly found Ocean is announced as soon as it comes in, and a daily recap covers everyone's sightings and badges. Follow the hunt on Bluesky:
 
 **[@oceansofnyc.com](https://bsky.app/profile/oceansofnyc.com)**
 
