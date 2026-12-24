@@ -17,7 +17,7 @@ NOON_ET = "2026-12-23T17:00:00Z"
 @pytest.fixture
 def db():
     db = MagicMock()
-    db.get_ocean_progress.side_effect = lambda: {"found": 1903, "total": 2000}
+    db.get_ocean_progress.side_effect = lambda **_: {"found": 1903, "total": 2000}
     db.get_badges_for_sightings.return_value = {}
     db.claim_sightings_for_posting.side_effect = lambda ids: ids
     db.claim_daily_post.return_value = True
@@ -101,6 +101,7 @@ class TestDailyUpdate:
         ((root,),) = published_threads(bluesky)
         assert root.startswith("📅 Oceans of NYC - day 383\n")
         db.finish_daily_post.assert_called_once_with("recap", date(2026, 12, 22), "at://post/0")
+        db.get_ocean_progress.assert_called_with(as_of=date(2026, 12, 22))
 
     @freeze_time(NOON_ET)
     def test_noon_posts_tlc_changes(self, db, bluesky):

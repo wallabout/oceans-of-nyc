@@ -264,7 +264,8 @@ def preview_posts():
     yesterday = datetime.now(ZoneInfo("America/New_York")).date() - timedelta(days=1)
     contributors = db.get_daily_recap(yesterday)
     click.echo("\n--- Yesterday's recap ---")
-    thread = compose_daily_recap(yesterday, contributors, progress) if contributors else []
+    recap_progress = db.get_ocean_progress(as_of=yesterday)
+    thread = compose_daily_recap(yesterday, contributors, recap_progress) if contributors else []
     click.echo("\n\n↳ reply:\n".join(post.text for post in thread) or "No sightings, so no post")
 
     changes = db.get_tlc_changes()

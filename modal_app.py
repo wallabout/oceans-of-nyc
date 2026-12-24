@@ -560,7 +560,8 @@ def post_daily_update(kind: str | None = None, dry_run: bool = False):
         if not contributors:
             print(f"✓ No sightings on {post_date}; nothing to recap")
             return {"posted": False, "message": "No sightings"}
-        thread = compose_daily_recap(post_date, contributors, db.get_ocean_progress())
+        progress = db.get_ocean_progress(as_of=post_date)
+        thread = compose_daily_recap(post_date, contributors, progress)
     else:
         post_date = now.date()
         changes = db.get_tlc_changes()

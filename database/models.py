@@ -879,22 +879,31 @@ class SightingsDatabase:
 
     # ==================== Statistics ====================
 
-    def get_ocean_progress(self) -> dict[str, int]:
+    def get_ocean_progress(self, as_of: date | None = None) -> dict[str, int]:
         """
         Get how many Oceans have been found out of those there are to find.
 
         Both numbers count vehicles (VINs), so found never counts a re-plated
         Ocean twice and total - found is exactly how many are left.
 
+        Args:
+            as_of: Count only Oceans found by the end of this ET day, e.g. for a
+                recap posted the next morning. The total is always today's.
+
         Returns:
             Dict with found and total
         """
-        return self._fetch_dicts("""
-            SELECT COUNT(*) FILTER (WHERE first_sighted_on IS NOT NULL) AS found,
+        return self._fetch_dicts(
+            """
+            SELECT COUNT(*) FILTER (
+                       WHERE first_sighted_on <= COALESCE(%s::date, first_sighted_on)
+                   ) AS found,
                    COUNT(*) AS total
             FROM ocean_findability
             WHERE is_findable
-        """)[0]
+            """,
+            (as_of,),
+        )[0]
 
     def get_unique_posted_count(self) -> int:
         """Get the count of unique license plates that have been posted."""
