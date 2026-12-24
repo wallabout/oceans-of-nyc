@@ -527,7 +527,7 @@ class SightingsDatabase:
             FROM sightings_export
             WHERE vehicle_sighting_index = 1 AND vin IS NOT NULL
         )
-        SELECT finds.*, o.tlc_debut_on,
+        SELECT finds.*, s.post_uri, o.tlc_debut_on,
                (SELECT MIN(first_reported_on::date) FROM tlc_vehicles) AS tlc_tracking_began_on
         FROM finds
         JOIN sightings s ON s.id = finds.sighting_id
@@ -556,10 +556,10 @@ class SightingsDatabase:
             preferred_name, bluesky_handle, borough, image_filename, timestamp_et,
             global_sighting_index, global_unique_sighting_index, ocean_points,
             rolling_first_sighting_rate (over the 400 sightings before it),
-            tlc_debut_on, tlc_tracking_began_on (the first TLC import: an Ocean
-            that debuted then was already on the road), previous_find_at and sightings_since_previous_find
-            (repeat sightings in between). The last two are None for the very
-            first find.
+            post_uri, tlc_debut_on, tlc_tracking_began_on (the first TLC import:
+            an Ocean that debuted then was already on the road), previous_find_at
+            and sightings_since_previous_find (repeat sightings in between). The
+            last two are None for the very first find.
         """
         return self._fetch_dicts(
             self._FIRST_SIGHTINGS_SQL
@@ -577,11 +577,11 @@ class SightingsDatabase:
         Get one first sighting, posted or not: the given one, or the latest.
 
         Returns:
-            A dict as in get_unposted_first_sightings plus post_uri, or None if the
-            sighting doesn't exist or wasn't the first of its vehicle.
+            A dict as in get_unposted_first_sightings, or None if the sighting
+            doesn't exist or wasn't the first of its vehicle.
         """
         rows = self._fetch_dicts(
-            self._FIRST_SIGHTINGS_SQL.replace("finds.* FROM", "finds.*, s.post_uri FROM")
+            self._FIRST_SIGHTINGS_SQL
             + """
             WHERE %s::int IS NULL OR finds.sighting_id = %s::int
             ORDER BY finds.global_sighting_index DESC

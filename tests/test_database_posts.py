@@ -62,8 +62,9 @@ class TestFirstSightings:
         assert [f["sighting_id"] for f in finds] == [first, second]
         assert finds[0]["previous_find_at"] is None
         assert finds[1]["sightings_since_previous_find"] == 2
-        assert finds[1]["rolling_first_sighting_rate"] == pytest.approx(1 / 4)
-        assert float(finds[1]["ocean_points"]) == pytest.approx(4)
+        # One first sighting among the three sightings before it
+        assert float(finds[1]["rolling_first_sighting_rate"]) == pytest.approx(1 / 3)
+        assert float(finds[1]["ocean_points"]) == pytest.approx(3)
         gap = finds[1]["timestamp_et"] - finds[1]["previous_find_at"]
         assert gap.total_seconds() == pytest.approx(5 * 3600, abs=5)
 
