@@ -519,7 +519,7 @@ class SightingsDatabase:
             SELECT sighting_id, vin, license_plate, contributor_id, preferred_name,
                    bluesky_handle, borough, image_filename, timestamp_et,
                    global_sighting_index, global_unique_sighting_index,
-                   ocean_points, rolling_first_sighting_rate,
+                   ocean_points, rolling_first_sighting_rate, contributor_sighting_index,
                    LAG(timestamp_et) OVER (ORDER BY global_sighting_index) AS previous_find_at,
                    global_sighting_index - 1
                        - LAG(global_sighting_index) OVER (ORDER BY global_sighting_index)
@@ -556,6 +556,7 @@ class SightingsDatabase:
             preferred_name, bluesky_handle, borough, image_filename, timestamp_et,
             global_sighting_index, global_unique_sighting_index, ocean_points,
             rolling_first_sighting_rate (over the 400 sightings before it),
+            contributor_sighting_index (the contributor's running total),
             tlc_debut_on, tlc_tracking_began_on (the first TLC import: an Ocean
             that debuted then was already on the road), previous_find_at and sightings_since_previous_find
             (repeat sightings in between). The last two are None for the very

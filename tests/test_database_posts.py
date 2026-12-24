@@ -63,6 +63,7 @@ class TestFirstSightings:
         assert finds[0]["previous_find_at"] is None
         assert finds[1]["sightings_since_previous_find"] == 2
         assert finds[1]["rolling_first_sighting_rate"] == pytest.approx(1 / 4)
+        assert finds[1]["contributor_sighting_index"] == 4
         assert float(finds[1]["ocean_points"]) == pytest.approx(4)
         gap = finds[1]["timestamp_et"] - finds[1]["previous_find_at"]
         assert gap.total_seconds() == pytest.approx(5 * 3600, abs=5)

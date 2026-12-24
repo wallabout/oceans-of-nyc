@@ -9,7 +9,7 @@ What gets posted to Bluesky, and how.
 | **TLC update** | Noon ET, if Oceans were added or retired since the last snapshot | `/vehicles` card, each Ocean's page |
 
 Oceans already on the road at the first TLC import (Dec 4, 2025) have no known
-debut, so their posts say "in the fleet since at least Dec 4, 2025" instead.
+debut; their posts say "entered the fleet > 1 year ago".
 
 Repeat sightings don't get their own post; they count toward the recap. A day
 with nothing to report gets no recap or TLC update.
@@ -21,7 +21,7 @@ with nothing to report gets no recap or TLC update.
 📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
 
 T123456C
-- spotted by Andy in Queens
+- spotted by Andy in Queens, their 412th sighting
 - entered the fleet 4 months, 11 days ago
 
 17.8 ◎p earned (5.6% 🌊 lately)

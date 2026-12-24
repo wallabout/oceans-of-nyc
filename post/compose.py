@@ -53,6 +53,12 @@ def plural(count: int, noun: str) -> str:
     return f"{count:,} {noun}{'' if count == 1 else 's'}"
 
 
+def ordinal(n: int) -> str:
+    """1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 1,412th."""
+    suffix = "th" if n % 100 in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n:,}{suffix}"
+
+
 def progress_bar(found: int, total: int, length: int = 10) -> str:
     """
     A bar for the fleet found so far. Rounds down: only a finished hunt is full.
@@ -166,12 +172,14 @@ def compose_first_sighting(sighting: dict, progress: dict) -> Post:
     borough = sighting["borough"]
     if borough:
         segments.append(Segment(f" in {'the Bronx' if borough == 'Bronx' else borough}"))
+    if sighting["contributor_sighting_index"]:
+        count = ordinal(sighting["contributor_sighting_index"])
+        segments.append(Segment(f", their {count} sighting"))
     debut = sighting["tlc_debut_on"]
     if debut is not None and debut == sighting["tlc_tracking_began_on"]:
-        # Already on the road when we started tracking, so its real debut is unknown
-        segments.append(
-            Segment(f"\n- in the fleet since at least {debut:%b} {debut.day}, {debut.year}")
-        )
+        # Already on the road at the first TLC import (Dec 4, 2025), so its real
+        # debut is unknown, but it has been in the fleet for over a year.
+        segments.append(Segment("\n- entered the fleet > 1 year ago"))
     elif debut is not None:
         age = format_age(debut, sighting["timestamp_et"].date())
         segments.append(Segment(f"\n- entered the fleet {age}"))

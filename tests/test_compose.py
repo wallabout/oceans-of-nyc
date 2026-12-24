@@ -11,6 +11,7 @@ from post.compose import (
     compose_tlc_update,
     format_age,
     format_duration,
+    ordinal,
     progress_bar,
     progress_text,
 )
@@ -34,6 +35,7 @@ def make_find(**overrides) -> dict:
         "rolling_first_sighting_rate": 0.0562,
         "tlc_debut_on": date(2026, 8, 12),
         "tlc_tracking_began_on": date(2025, 12, 4),
+        "contributor_sighting_index": 412,
         "previous_find_at": now - timedelta(days=2, hours=4),
         "sightings_since_previous_find": 36,
         **overrides,
@@ -102,7 +104,7 @@ class TestFirstSighting:
             "🌊 New Ocean sighting!\n"
             "📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)\n\n"
             "T123456C\n"
-            "- spotted by Andy in Queens\n"
+            "- spotted by Andy in Queens, their 412th sighting\n"
             "- entered the fleet 4 months, 11 days ago\n\n"
             "17.8 ◎p earned (5.6% 🌊 lately)\n\n"
             "since the last 🌊\n"
@@ -118,12 +120,12 @@ class TestFirstSighting:
     def test_mentions_handle_with_or_without_at(self):
         for handle in ("@a.bsky.social", "a.bsky.social"):
             post = compose_first_sighting(make_find(bluesky_handle=handle), PROGRESS)
-            assert "- spotted by @a.bsky.social in Queens" in post.text
+            assert "- spotted by @a.bsky.social in Queens, their 412th" in post.text
             assert [s.handle for s in post.segments if s.handle] == ["a.bsky.social"]
 
     def test_the_bronx(self):
         text = compose_first_sighting(make_find(borough="Bronx"), PROGRESS).text
-        assert "- spotted by Andy in the Bronx\n" in text
+        assert "- spotted by Andy in the Bronx, their 412th sighting\n" in text
 
     def test_back_to_back_finds(self):
         find = make_find(sightings_since_previous_find=0)
@@ -134,8 +136,7 @@ class TestFirstSighting:
     def test_ocean_from_the_first_import_has_no_known_debut(self):
         find = make_find(tlc_debut_on=date(2025, 12, 4))
         text = compose_first_sighting(find, PROGRESS).text
-        assert "- in the fleet since at least Dec 4, 2025\n" in text
-        assert "entered the fleet" not in text
+        assert "- entered the fleet > 1 year ago\n" in text
 
     def test_missing_details_are_left_out(self):
         find = make_find(
@@ -145,6 +146,7 @@ class TestFirstSighting:
             rolling_first_sighting_rate=None,
             previous_find_at=None,
             sightings_since_previous_find=None,
+            contributor_sighting_index=None,
         )
         assert compose_first_sighting(find, PROGRESS).text == (
             "🌊 New Ocean sighting!\n"
@@ -156,6 +158,25 @@ class TestFirstSighting:
     def test_long_name_still_fits(self):
         post = compose_first_sighting(make_find(preferred_name="x" * 500), PROGRESS)
         assert len(post.text) <= MAX_POST_LENGTH
+
+
+@pytest.mark.parametrize(
+    ("n", "expected"),
+    [
+        (1, "1st"),
+        (2, "2nd"),
+        (3, "3rd"),
+        (4, "4th"),
+        (11, "11th"),
+        (12, "12th"),
+        (13, "13th"),
+        (21, "21st"),
+        (112, "112th"),
+        (1412, "1,412th"),
+    ],
+)
+def test_ordinal(n, expected):
+    assert ordinal(n) == expected
 
 
 @pytest.mark.parametrize(
