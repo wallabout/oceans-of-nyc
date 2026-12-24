@@ -9,6 +9,7 @@ from post.compose import (
     compose_daily_recap,
     compose_first_sighting,
     compose_tlc_update,
+    format_age,
     format_duration,
     progress_bar,
     progress_text,
@@ -29,6 +30,10 @@ def make_find(**overrides) -> dict:
         "borough": "Queens",
         "timestamp_et": now,
         "global_unique_sighting_index": 1903,
+        "ocean_points": 17.8,
+        "rolling_first_sighting_rate": 0.0562,
+        "tlc_debut_on": date(2026, 8, 12),
+        "tlc_tracking_began_on": date(2025, 12, 4),
         "previous_find_at": now - timedelta(days=2, hours=4),
         "sightings_since_previous_find": 36,
         **overrides,
@@ -92,43 +97,81 @@ def test_format_duration(elapsed, expected):
 
 class TestFirstSighting:
     def test_full_post(self):
-        post = compose_first_sighting(make_find(), PROGRESS, ["50_club"])
+        post = compose_first_sighting(make_find(), PROGRESS)
         assert post.text == (
-            "🌊 New Ocean found: T123456C\n"
-            "Ocean #1,903, spotted by Andy in Queens\n\n"
-            "⏳ 2 days, 4 hours and 36 sightings since the last new Ocean\n"
-            "🎖️ 50 Club\n\n"
+            "🌊 New Ocean sighting!\n"
             "📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)\n\n"
-            "See it on oceansofnyc.com"
+            "T123456C\n"
+            "- spotted by Andy in Queens\n"
+            "- entered the fleet 4 months, 11 days ago\n\n"
+            "17.8 ◎p earned (5.6% 🌊 lately)\n\n"
+            "since the last 🌊\n"
+            "- 36 sightings\n"
+            "- 2 days, 4 hours"
         )
-        links = [s.link for s in post.segments if s.link]
-        assert "https://oceansofnyc.com/ocean/VCF1ABCD123456789" in links
-        assert "https://oceansofnyc.com/contributor/7" in links
+        links = {s.text: s.link for s in post.segments if s.link}
+        assert links == {
+            "T123456C": "https://oceansofnyc.com/ocean/VCF1ABCD123456789",
+            "Andy": "https://oceansofnyc.com/contributor/7",
+        }
 
     def test_mentions_handle_with_or_without_at(self):
         for handle in ("@a.bsky.social", "a.bsky.social"):
-            post = compose_first_sighting(make_find(bluesky_handle=handle), PROGRESS, [])
-            assert "spotted by @a.bsky.social in" in post.text
+            post = compose_first_sighting(make_find(bluesky_handle=handle), PROGRESS)
+            assert "- spotted by @a.bsky.social in Queens" in post.text
             assert [s.handle for s in post.segments if s.handle] == ["a.bsky.social"]
 
     def test_the_bronx(self):
-        text = compose_first_sighting(make_find(borough="Bronx"), PROGRESS, []).text
-        assert "spotted by Andy in the Bronx" in text
+        text = compose_first_sighting(make_find(borough="Bronx"), PROGRESS).text
+        assert "- spotted by Andy in the Bronx\n" in text
 
     def test_back_to_back_finds(self):
-        post = compose_first_sighting(make_find(sightings_since_previous_find=0), PROGRESS, [])
-        assert "Back to back!" in post.text
+        find = make_find(sightings_since_previous_find=0)
+        find["previous_find_at"] = find["timestamp_et"] - timedelta(minutes=47)
+        text = compose_first_sighting(find, PROGRESS).text
+        assert text.endswith("since the last 🌊\n- 0 sightings\n- 47 minutes")
 
-    def test_very_first_find_has_no_gap(self):
-        find = make_find(previous_find_at=None, sightings_since_previous_find=None)
-        assert "⏳" not in compose_first_sighting(find, PROGRESS, []).text
+    def test_ocean_from_the_first_import_has_no_known_debut(self):
+        find = make_find(tlc_debut_on=date(2025, 12, 4))
+        text = compose_first_sighting(find, PROGRESS).text
+        assert "- in the fleet since at least Dec 4, 2025\n" in text
+        assert "entered the fleet" not in text
 
-    def test_drops_badges_that_do_not_fit(self):
-        badges = ["50_club", "busy_week", "busy_month", "5_boro", "road_tripper", "t8_club"] * 3
-        post = compose_first_sighting(make_find(preferred_name="x" * 100), PROGRESS, badges)
+    def test_missing_details_are_left_out(self):
+        find = make_find(
+            borough=None,
+            tlc_debut_on=None,
+            ocean_points=None,
+            rolling_first_sighting_rate=None,
+            previous_find_at=None,
+            sightings_since_previous_find=None,
+        )
+        assert compose_first_sighting(find, PROGRESS).text == (
+            "🌊 New Ocean sighting!\n"
+            "📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)\n\n"
+            "T123456C\n"
+            "- spotted by Andy"
+        )
+
+    def test_long_name_still_fits(self):
+        post = compose_first_sighting(make_find(preferred_name="x" * 500), PROGRESS)
         assert len(post.text) <= MAX_POST_LENGTH
-        assert "50 Club" in post.text
-        assert post.text.endswith("oceansofnyc.com")
+
+
+@pytest.mark.parametrize(
+    ("since", "on", "expected"),
+    [
+        (date(2026, 12, 23), date(2026, 12, 23), "today"),
+        (date(2026, 12, 12), date(2026, 12, 23), "11 days ago"),
+        (date(2026, 8, 12), date(2026, 12, 23), "4 months, 11 days ago"),
+        (date(2026, 11, 23), date(2026, 12, 23), "1 month ago"),
+        (date(2026, 1, 31), date(2026, 2, 28), "1 month ago"),  # month-end clamps
+        (date(2026, 1, 31), date(2026, 2, 27), "27 days ago"),
+        (date(2024, 9, 30), date(2026, 12, 23), "2 years, 2 months ago"),
+    ],
+)
+def test_format_age(since, on, expected):
+    assert format_age(since, on) == expected
 
 
 class TestDailyRecap:

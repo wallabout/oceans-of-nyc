@@ -91,6 +91,25 @@ def format_duration(elapsed: timedelta) -> str:
     return plural(minutes, "minute")
 
 
+def _add_months(day: date, months: int) -> date:
+    month = day.month - 1 + months
+    year, month = day.year + month // 12, month % 12 + 1
+    last_day = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
+    return date(year, month, min(day.day, last_day))
+
+
+def format_age(since: date, on: date) -> str:
+    """How long ago in calendar terms: "4 months, 11 days ago", "1 year, 2 months ago"."""
+    months = (on.year - since.year) * 12 + on.month - since.month
+    if _add_months(since, months) > on:
+        months -= 1
+    days = (on - _add_months(since, max(0, months))).days
+    years, months = divmod(max(0, months), 12)
+    parts = [(years, "year"), (months, "month"), (days, "day")]
+    shown = [plural(n, unit) for n, unit in parts if n][:2]
+    return ", ".join(shown) + " ago" if shown else "today"
+
+
 def ocean_url(vin: str) -> str:
     return f"{SITE_URL}/ocean/{vin}"
 
@@ -126,47 +145,53 @@ def _longest_fit(build: Callable[[int], Post], most: int) -> Post:
 # ==================== Posts ====================
 
 
-def compose_first_sighting(sighting: dict, progress: dict, badge_names: Sequence[str]) -> Post:
+def compose_first_sighting(sighting: dict, progress: dict) -> Post:
     """
     Announce a newly found Ocean. The sighting's photo is attached by the caller.
 
     Args:
         sighting: A row from SightingsDatabase.get_unposted_first_sightings()
         progress: SightingsDatabase.get_ocean_progress()
-        badge_names: Badges this sighting earned
     """
-    head = [
-        Segment("🌊 New Ocean found: "),
+    segments = [
+        Segment(
+            f"🌊 New Ocean sighting!\n{progress_text(progress['found'], progress['total'])}\n\n"
+        ),
         Segment(sighting["license_plate"], link=ocean_url(sighting["vin"])),
-        Segment(f"\nOcean #{sighting['global_unique_sighting_index']:,}, spotted by "),
+        Segment("\n- spotted by "),
         contributor_segment(
             sighting["contributor_id"], sighting["preferred_name"], sighting["bluesky_handle"]
         ),
     ]
     borough = sighting["borough"]
     if borough:
-        head.append(Segment(f" in {'the Bronx' if borough == 'Bronx' else borough}"))
+        segments.append(Segment(f" in {'the Bronx' if borough == 'Bronx' else borough}"))
+    debut = sighting["tlc_debut_on"]
+    if debut is not None and debut == sighting["tlc_tracking_began_on"]:
+        # Already on the road when we started tracking, so its real debut is unknown
+        segments.append(
+            Segment(f"\n- in the fleet since at least {debut:%b} {debut.day}, {debut.year}")
+        )
+    elif debut is not None:
+        age = format_age(debut, sighting["timestamp_et"].date())
+        segments.append(Segment(f"\n- entered the fleet {age}"))
+
+    points = sighting["ocean_points"]
+    if points:
+        line = f"\n\n{points:,.1f} ◎p earned"
+        rate = sighting["rolling_first_sighting_rate"]
+        if rate is not None:
+            line += f" ({rate * 100:.1f}% 🌊 lately)"
+        segments.append(Segment(line))
 
     if sighting["previous_find_at"] is not None:
         waited = format_duration(sighting["timestamp_et"] - sighting["previous_find_at"])
         repeats = sighting["sightings_since_previous_find"]
-        if repeats:
-            gap = f"⏳ {waited} and {plural(repeats, 'sighting')} since the last new Ocean"
-        else:
-            gap = f"⏳ Back to back! Just {waited} since the last new Ocean"
-        head.append(Segment(f"\n\n{gap}"))
+        segments.append(
+            Segment(f"\n\nsince the last 🌊\n- {plural(repeats, 'sighting')}\n- {waited}")
+        )
 
-    tail = [
-        Segment(f"\n\n{progress_text(progress['found'], progress['total'])}\n\n"),
-        Segment("See it on oceansofnyc.com", link=ocean_url(sighting["vin"])),
-    ]
-    labels = badge_labels(badge_names)
-
-    def build(shown: int) -> Post:
-        badges = [Segment("\n" + ", ".join(labels[:shown]))] if shown else []
-        return Post(head + badges + tail)
-
-    return _longest_fit(build, len(labels))
+    return Post(segments)
 
 
 def compose_daily_recap(day: date, contributors: Sequence[dict], progress: dict) -> Post:

@@ -519,6 +519,7 @@ class SightingsDatabase:
             SELECT sighting_id, vin, license_plate, contributor_id, preferred_name,
                    bluesky_handle, borough, image_filename, timestamp_et,
                    global_sighting_index, global_unique_sighting_index,
+                   ocean_points, rolling_first_sighting_rate,
                    LAG(timestamp_et) OVER (ORDER BY global_sighting_index) AS previous_find_at,
                    global_sighting_index - 1
                        - LAG(global_sighting_index) OVER (ORDER BY global_sighting_index)
@@ -526,7 +527,11 @@ class SightingsDatabase:
             FROM sightings_export
             WHERE vehicle_sighting_index = 1 AND vin IS NOT NULL
         )
-        SELECT finds.* FROM finds JOIN sightings s ON s.id = finds.sighting_id
+        SELECT finds.*, o.tlc_debut_on,
+               (SELECT MIN(first_reported_on::date) FROM tlc_vehicles) AS tlc_tracking_began_on
+        FROM finds
+        JOIN sightings s ON s.id = finds.sighting_id
+        LEFT JOIN ocean_findability o ON o.vin = finds.vin
     """
 
     def _fetch_dicts(self, query: str, params: tuple = ()) -> list[dict]:
@@ -549,9 +554,12 @@ class SightingsDatabase:
         Returns:
             Dicts with sighting_id, vin, license_plate, contributor_id,
             preferred_name, bluesky_handle, borough, image_filename, timestamp_et,
-            global_sighting_index, global_unique_sighting_index, previous_find_at
-            and sightings_since_previous_find (repeat sightings in between). The
-            last two are None for the very first find.
+            global_sighting_index, global_unique_sighting_index, ocean_points,
+            rolling_first_sighting_rate (over the 400 sightings before it),
+            tlc_debut_on, tlc_tracking_began_on (the first TLC import: an Ocean
+            that debuted then was already on the road), previous_find_at and sightings_since_previous_find
+            (repeat sightings in between). The last two are None for the very
+            first find.
         """
         return self._fetch_dicts(
             self._FIRST_SIGHTINGS_SQL

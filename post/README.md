@@ -8,21 +8,27 @@ What gets posted to Bluesky, and how.
 | **Daily recap** | 9 AM ET, for the previous day | `/feed` card, contributor pages |
 | **TLC update** | Noon ET, if Oceans were added or retired since the last snapshot | `/vehicles` card, each Ocean's page |
 
+Oceans already on the road at the first TLC import (Dec 4, 2025) have no known
+debut, so their posts say "in the fleet since at least Dec 4, 2025" instead.
+
 Repeat sightings don't get their own post; they count toward the recap. A day
 with nothing to report gets no recap or TLC update.
 
 ## Examples
 
 ```
-🌊 New Ocean found: T123456C
-Ocean #1,903, spotted by Andy in Queens
-
-⏳ 2 days, 4 hours and 36 sightings since the last new Ocean
-🎖️ 50 Club
-
+🌊 New Ocean sighting!
 📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
 
-See it on oceansofnyc.com
+T123456C
+- spotted by Andy in Queens
+- entered the fleet 4 months, 11 days ago
+
+17.8 ◎p earned (5.6% 🌊 lately)
+
+since the last 🌊
+- 36 sightings
+- 2 days, 4 hours
 ```
 
 ```

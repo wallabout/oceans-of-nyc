@@ -205,9 +205,7 @@ def filter_fiskers():
 def _compose_first_sighting(db: SightingsDatabase, find: dict):
     from post.compose import compose_first_sighting
 
-    sighting_id = find["sighting_id"]
-    badges = db.get_badges_for_sightings([sighting_id]).get(sighting_id, [])
-    return compose_first_sighting(find, db.get_ocean_progress(), badges)
+    return compose_first_sighting(find, db.get_ocean_progress())
 
 
 @cli.command()

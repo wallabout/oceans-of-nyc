@@ -467,8 +467,7 @@ def process_sightings_queue(dry_run: bool = False):
         # Leave out finds still to be announced, so each post counts down by one
         progress = db.get_ocean_progress()
         progress["found"] -= len(finds) - 1 - i
-        badges = db.get_badges_for_sightings([sighting_id]).get(sighting_id, [])
-        post = compose_first_sighting(find, progress, badges)
+        post = compose_first_sighting(find, progress)
         print(f"\n{post.text}\n")
         if dry_run:
             continue
