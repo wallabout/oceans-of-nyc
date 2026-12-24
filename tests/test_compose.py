@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
+from badges.definitions import BADGE_DEFINITIONS
 from post.compose import (
     MAX_POST_LENGTH,
     compose_daily_recap,
@@ -229,6 +230,16 @@ class TestDailyRecap:
         assert shown[0] == "49 x Spotter Number 1"
         assert shown[-1] == "20 x Spotter Number 30, 🌊 Ocean Spotter"
         assert len(shown) == 30
+
+    def test_line_with_too_many_badges_is_shortened(self):
+        badges = [b.name for b in BADGE_DEFINITIONS]
+        contributors = [make_contributor(1, 60, new=2, badges=badges), make_contributor(2, 1)]
+        thread = compose_daily_recap(date(2026, 12, 2), contributors, PROGRESS)
+        assert all(len(post.text) <= MAX_POST_LENGTH for post in thread)
+        text = "\n".join(post.text for post in thread)
+        assert "60 x Spotter Number 1, 🌊 2 new | 🌊 Ocean Spotter" in text
+        assert " more badges" in text
+        assert "1 x Spotter Number 2" in text
 
 
 def test_project_day():
