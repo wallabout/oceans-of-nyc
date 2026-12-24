@@ -20,8 +20,7 @@ Ocean #1,903, spotted by Andy in Queens
 ⏳ 2 days, 4 hours and 36 sightings since the last new Ocean
 🎖️ 50 Club
 
-🔎 97 Oceans left to find (95.1% found)
-90% █████▒▒▒▒▒ 100%
+📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
 
 See it on oceansofnyc.com
 ```
@@ -33,8 +32,7 @@ See it on oceansofnyc.com
 @spotter.bsky.social 12 | 🌊 1 new | 🎖️ 50 Club
 Andy 1
 
-🔎 97 Oceans left to find (95.1% found)
-90% █████▒▒▒▒▒ 100%
+📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
 ```
 
 ```
@@ -46,13 +44,12 @@ T000001C
 👋 2 Oceans retired
 T000002C (seen 4x), T000003C (never found)
 
-🔎 97 Oceans left to find (95.1% found)
-90% █████▒▒▒▒▒ 100%
+📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
 ```
 
-From 90% found, the progress bar covers only the last ten points, one block per
-percent. Retired Oceans that nobody found leave the total; see the
-`ocean_findability` view.
+Below 90% found the bar is a plain one, a block per 10%. From 90% it zooms in:
+`██` stands for the first 90%, then one `▰` (found) or `▱` (to find) per percent.
+Retired Oceans that nobody found leave the total; see the `ocean_findability` view.
 
 ## Previewing
 

@@ -55,22 +55,25 @@ class TestProgress:
     @pytest.mark.parametrize(
         ("found", "total", "expected"),
         [
-            (0, 100, "0% ▒▒▒▒▒▒▒▒▒▒ 100%"),
-            (899, 1000, "0% ████████▒▒ 100%"),
-            (900, 1000, "90% ▒▒▒▒▒▒▒▒▒▒ 100%"),
-            (951, 1000, "90% █████▒▒▒▒▒ 100%"),
-            (1999, 2000, "90% █████████▒ 100%"),
-            (2000, 2000, "90% ██████████ 100%"),
-            (0, 0, "0% ▒▒▒▒▒▒▒▒▒▒ 100%"),
+            (0, 100, "▒▒▒▒▒▒▒▒▒▒"),
+            (452, 1000, "████▒▒▒▒▒▒"),
+            (899, 1000, "████████▒▒"),
+            (900, 1000, "██▱▱▱▱▱▱▱▱▱▱"),
+            (928, 1000, "██▰▰▱▱▱▱▱▱▱▱"),
+            (951, 1000, "██▰▰▰▰▰▱▱▱▱▱"),
+            (1999, 2000, "██▰▰▰▰▰▰▰▰▰▱"),
+            (2000, 2000, "██▰▰▰▰▰▰▰▰▰▰"),
+            (0, 0, "▒▒▒▒▒▒▒▒▒▒"),
         ],
     )
     def test_bar_zooms_in_from_90_percent(self, found, total, expected):
         assert progress_bar(found, total) == expected
 
     def test_counts_down(self):
-        assert progress_text(1903, 2000).startswith("🔎 97 Oceans left to find (95.1% found)")
-        assert "1 Ocean left to find (99.9% found)" in progress_text(1999, 2000)
-        assert "Every Ocean found!" in progress_text(2000, 2000)
+        assert progress_text(2602, 2803) == "📈 92.8% ██▰▰▱▱▱▱▱▱▱▱ (201 of 2,803 left)"
+        assert progress_text(1267, 2803) == "📈 45.2% ████▒▒▒▒▒▒ (1,536 of 2,803 left)"
+        assert progress_text(1999, 2000).endswith("(1 of 2,000 left)")
+        assert progress_text(2000, 2000) == "🏁 100% ██▰▰▰▰▰▰▰▰▰▰ Every Ocean found!"
 
 
 @pytest.mark.parametrize(
@@ -95,8 +98,7 @@ class TestFirstSighting:
             "Ocean #1,903, spotted by Andy in Queens\n\n"
             "⏳ 2 days, 4 hours and 36 sightings since the last new Ocean\n"
             "🎖️ 50 Club\n\n"
-            "🔎 97 Oceans left to find (95.1% found)\n"
-            "90% █████▒▒▒▒▒ 100%\n\n"
+            "📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)\n\n"
             "See it on oceansofnyc.com"
         )
         links = [s.link for s in post.segments if s.link]
@@ -141,8 +143,7 @@ class TestDailyRecap:
             "13 sightings from 2 spotters, 1 new Ocean\n\n"
             "@a.bsky.social 12 | 🌊 1 new | 🎖️ 50 Club\n"
             "Anonymous 1\n\n"
-            "🔎 97 Oceans left to find (95.1% found)\n"
-            "90% █████▒▒▒▒▒ 100%"
+            "📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)"
         )
         assert post.card.url == "https://oceansofnyc.com/feed"
 
@@ -166,8 +167,7 @@ class TestTlcUpdate:
             "🚕 Today's TLC registry update\n\n"
             "🆕 1 Ocean added\nT000001C\n\n"
             "👋 2 Oceans retired\nT000002C (seen 4x), T000003C (never found)\n\n"
-            "🔎 97 Oceans left to find (95.1% found)\n"
-            "90% █████▒▒▒▒▒ 100%"
+            "📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)"
         )
         assert post.card.url == "https://oceansofnyc.com/vehicles"
 

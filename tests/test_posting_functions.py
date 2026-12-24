@@ -58,8 +58,8 @@ class TestAnnounceNewOceans:
         db.get_unposted_first_sightings.return_value = self.finds()
         assert modal_app.process_sightings_queue.local()["posted"] == 2
         first, second = published_texts(bluesky)
-        assert "T1" in first and "98 Oceans left" in first
-        assert "T2" in second and "97 Oceans left" in second
+        assert "T1" in first and "(98 of 2,000 left)" in first
+        assert "T2" in second and "(97 of 2,000 left)" in second
         assert db.mark_as_posted.call_count == 2
 
     def test_skips_find_claimed_by_another_worker(self, db, bluesky):

@@ -55,27 +55,28 @@ def plural(count: int, noun: str) -> str:
 
 def progress_bar(found: int, total: int, length: int = 10) -> str:
     """
-    A bar for the fleet found so far, labelled with the range it covers.
+    A bar for the fleet found so far. Rounds down: only a finished hunt is full.
 
-    From 90% on it zooms in on the last ten points, so each block is worth 1%
-    and single finds still move it. Rounds down: only a finished hunt is 100%.
+    Below 90% it's a plain bar, each block worth 10%. From 90% it zooms in:
+    "██" stands for the first 90%, then one ▰ (found) or ▱ (still to find)
+    per percent, so single finds still move it.
     """
     permille = found * 1000 // total if total > 0 else 0
-    start = 900 if permille >= 900 else 0
-    filled = min(length, (permille - start) * length // (1000 - start))
-    return f"{start // 10}% {'█' * filled}{'▒' * (length - filled)} 100%"
+    if permille < 900:
+        filled = permille * length // 1000
+        return "█" * filled + "▒" * (length - filled)
+    ones = min(10, (permille - 900) // 10)
+    return "██" + "▰" * ones + "▱" * (10 - ones)
 
 
 def progress_text(found: int, total: int) -> str:
-    """Countdown and progress bar, e.g. "97 Oceans left to find (95.1% found)"."""
+    """One line, e.g. "📈 92.8% ██▰▰▱▱▱▱▱▱▱▱ (201 of 2,803 left)"."""
     left = max(0, total - found)
+    permille = found * 1000 // total if total > 0 else 0
+    bar = progress_bar(found, total)
     if left == 0:
-        return f"🏁 Every Ocean found!\n{progress_bar(found, total)}"
-    permille = found * 1000 // total
-    return (
-        f"🔎 {plural(left, 'Ocean')} left to find ({permille // 10}.{permille % 10}% found)\n"
-        f"{progress_bar(found, total)}"
-    )
+        return f"🏁 100% {bar} Every Ocean found!"
+    return f"📈 {permille // 10}.{permille % 10}% {bar} ({left:,} of {total:,} left)"
 
 
 def format_duration(elapsed: timedelta) -> str:
