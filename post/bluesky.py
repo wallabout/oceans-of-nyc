@@ -148,11 +148,21 @@ class BlueskyClient:
         response = self.client.send_post(text=text, embed=embed)
         return response
 
-    def publish(self, post: Post, image_path: str | None = None, image_alt: str = "") -> dict:
+    def publish(
+        self,
+        post: Post,
+        image_path: str | None = None,
+        image_alt: str = "",
+        reply_to: tuple | None = None,
+    ) -> dict:
         """
         Publish a composed post, with a photo if given, else its website card.
 
         Bluesky allows only one embed per post, so a photo replaces the card.
+
+        Args:
+            reply_to: (root, parent) responses from earlier publish calls, to
+                post this as a reply in that thread
         """
         embed = None
         if image_path:
@@ -168,7 +178,33 @@ class BlueskyClient:
                     thumb=self._upload_card_thumbnail(),
                 )
             )
-        return self.client.send_post(self._build_text(post), embed=embed)
+        reply = None
+        if reply_to:
+            root, parent = reply_to
+            reply = models.AppBskyFeedPost.ReplyRef(
+                root=models.create_strong_ref(root), parent=models.create_strong_ref(parent)
+            )
+        return self.client.send_post(self._build_text(post), embed=embed, reply_to=reply)
+
+    def publish_thread(self, posts: list[Post]) -> list:
+        """
+        Publish posts as a thread, each replying to the one before.
+
+        A failed reply ends the thread there rather than raising, because the
+        posts before it are already public.
+
+        Returns:
+            The responses of the posts that went out, the first post's first
+        """
+        root = self.publish(posts[0])
+        published = [root]
+        for post in posts[1:]:
+            try:
+                published.append(self.publish(post, reply_to=(root, published[-1])))
+            except Exception as e:
+                print(f"⚠️ Thread stopped after {len(published)} of {len(posts)} posts: {e}")
+                break
+        return published
 
     def _build_text(self, post: Post) -> client_utils.TextBuilder:
         """Turn segments into rich text. Mentions that don't resolve stay plain text."""

@@ -14,6 +14,7 @@ from post.compose import (
     ordinal,
     progress_bar,
     progress_text,
+    project_day,
 )
 
 PROGRESS = {"found": 1903, "total": 2000}
@@ -201,25 +202,38 @@ class TestDailyRecap:
             make_contributor(1, 12, new=1, badges=["50_club"], bluesky_handle="@a.bsky.social"),
             make_contributor(2, 1, preferred_name=None),
         ]
-        post = compose_daily_recap(date(2026, 12, 2), contributors, PROGRESS)
+        (post,) = compose_daily_recap(date(2026, 12, 23), contributors, PROGRESS)
         assert post.text == (
-            "📅 Wednesday, Dec 2\n"
+            "📅 Oceans of NYC - day 384\n"
             "13 sightings from 2 spotters, 1 new Ocean\n\n"
-            "@a.bsky.social 12 | 🌊 1 new | 🎖️ 50 Club\n"
-            "Anonymous 1\n\n"
+            "12 x @a.bsky.social, 🌊 1 new | 🎖️ 50 Club\n"
+            "1 x Anonymous\n\n"
             "📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)"
         )
         assert post.card.url == "https://oceansofnyc.com/feed"
 
-    def test_busy_day_keeps_badge_earners(self):
-        contributors = [make_contributor(i, 50 - i) for i in range(1, 30)]
-        contributors.append(make_contributor(30, 1, badges=["ocean_spotter"]))
-        post = compose_daily_recap(date(2026, 12, 2), contributors, PROGRESS)
-        assert len(post.text) <= MAX_POST_LENGTH
-        assert "Spotter Number 1 49" in post.text
-        assert "Spotter Number 30 1 | 🌊 Ocean Spotter" in post.text
-        shown = post.text.count("Spotter Number")
-        assert f"+ {30 - shown} more" in post.text
+    def test_busy_day_continues_in_replies(self):
+        contributors = [make_contributor(i, 50 - i) for i in range(1, 31)]
+        contributors[-1]["badges"] = ["ocean_spotter"]
+        root, *replies = compose_daily_recap(date(2026, 12, 2), contributors, PROGRESS)
+
+        assert replies
+        assert root.text.startswith("📅 Oceans of NYC - day")
+        assert root.text.endswith("(97 of 2,000 left)")
+        assert root.card and not any(r.card for r in replies)
+        thread = [root, *replies]
+        assert all(len(post.text) <= MAX_POST_LENGTH for post in thread)
+        assert all(not r.text.startswith("\n") for r in replies)
+
+        shown = [line for post in thread for line in post.text.splitlines() if " x Spotter" in line]
+        assert shown[0] == "49 x Spotter Number 1"
+        assert shown[-1] == "20 x Spotter Number 30, 🌊 Ocean Spotter"
+        assert len(shown) == 30
+
+
+def test_project_day():
+    assert project_day(date(2025, 12, 5)) == 1
+    assert project_day(date(2026, 12, 23)) == 384
 
 
 class TestTlcUpdate:

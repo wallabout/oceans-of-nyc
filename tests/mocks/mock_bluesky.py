@@ -94,6 +94,10 @@ class MockBlueskyClient:
         assert response is not None
         return response
 
+    def publish_thread(self, posts) -> list[MockBlueskyPost]:
+        """Mock publishing a thread."""
+        return [self.publish(post) for post in posts]
+
     def get_post_count(self) -> int:
         """Get number of posts created (test helper)."""
         return len(self.posts)

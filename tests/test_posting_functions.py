@@ -29,6 +29,9 @@ def db():
 def bluesky():
     client = MagicMock()
     client.publish.return_value = SimpleNamespace(uri="at://post")
+    client.publish_thread.side_effect = lambda posts: [
+        SimpleNamespace(uri=f"at://post/{i}") for i in range(len(posts))
+    ]
     with patch("post.bluesky.BlueskyClient", return_value=client):
         yield client
 
@@ -45,6 +48,10 @@ def modal_stubs():
 
 def published_texts(bluesky):
     return [call.args[0].text for call in bluesky.publish.call_args_list]
+
+
+def published_threads(bluesky):
+    return [[post.text for post in call.args[0]] for call in bluesky.publish_thread.call_args_list]
 
 
 class TestAnnounceNewOceans:
@@ -79,6 +86,7 @@ class TestAnnounceNewOceans:
         db.get_unposted_first_sightings.return_value = self.finds()
         modal_app.process_sightings_queue.local(dry_run=True)
         bluesky.publish.assert_not_called()
+        bluesky.publish_thread.assert_not_called()
         db.claim_sightings_for_posting.assert_not_called()
 
 
@@ -90,14 +98,15 @@ class TestDailyUpdate:
     def test_morning_recaps_yesterday(self, db, bluesky):
         db.get_daily_recap.return_value = [make_contributor(1, 3)]
         assert modal_app.post_daily_update.local()["posted"]
-        assert "Tuesday, Dec 22" in published_texts(bluesky)[0]
-        db.finish_daily_post.assert_called_once_with("recap", date(2026, 12, 22), "at://post")
+        ((root,),) = published_threads(bluesky)
+        assert root.startswith("📅 Oceans of NYC - day 383\n")
+        db.finish_daily_post.assert_called_once_with("recap", date(2026, 12, 22), "at://post/0")
 
     @freeze_time(NOON_ET)
     def test_noon_posts_tlc_changes(self, db, bluesky):
         db.get_tlc_changes.return_value = self.tlc([make_ocean(1)], [])
         assert modal_app.post_daily_update.local()["posted"]
-        assert "1 Ocean added" in published_texts(bluesky)[0]
+        assert "1 Ocean added" in published_threads(bluesky)[0][0]
 
     @freeze_time(NOON_ET)
     @pytest.mark.parametrize(
@@ -114,12 +123,14 @@ class TestDailyUpdate:
         )
         assert not modal_app.post_daily_update.local()["posted"]
         bluesky.publish.assert_not_called()
+        bluesky.publish_thread.assert_not_called()
 
     @freeze_time(NINE_AM_ET)
     def test_quiet_day_has_no_recap(self, db, bluesky):
         db.get_daily_recap.return_value = []
         assert not modal_app.post_daily_update.local()["posted"]
         bluesky.publish.assert_not_called()
+        bluesky.publish_thread.assert_not_called()
 
     @freeze_time(NINE_AM_ET)
     def test_already_posted(self, db, bluesky):
@@ -127,11 +138,12 @@ class TestDailyUpdate:
         db.claim_daily_post.return_value = False
         assert not modal_app.post_daily_update.local()["posted"]
         bluesky.publish.assert_not_called()
+        bluesky.publish_thread.assert_not_called()
 
     @freeze_time(NINE_AM_ET)
     def test_failed_post_gives_up_claim(self, db, bluesky):
         db.get_daily_recap.return_value = [make_contributor(1, 3)]
-        bluesky.publish.side_effect = RuntimeError("down")
+        bluesky.publish_thread.side_effect = RuntimeError("down")
         with pytest.raises(RuntimeError):
             modal_app.post_daily_update.local()
         db.finish_daily_post.assert_called_once_with("recap", date(2026, 12, 22), None)

@@ -65,3 +65,22 @@ def test_photo_replaces_card(client, temp_image):
     client.publish(Post([Segment("hi")], CARD), image_path=str(temp_image), image_alt="An Ocean")
     _, embed = published(client)
     assert embed.images[0].alt == "An Ocean"
+
+
+def test_thread_replies_to_root_and_previous(client):
+    responses = [SimpleNamespace(uri=f"at://p/{i}", cid=f"cid{i}") for i in range(3)]
+    client.client.send_post.side_effect = responses
+    published = client.publish_thread([Post([Segment(t)]) for t in "abc"])
+    assert published == responses
+    replies = [call.kwargs["reply_to"] for call in client.client.send_post.call_args_list]
+    assert replies[0] is None
+    assert (replies[1].root.uri, replies[1].parent.uri) == ("at://p/0", "at://p/0")
+    assert (replies[2].root.uri, replies[2].parent.uri) == ("at://p/0", "at://p/1")
+    assert replies[2].parent.cid == "cid1"
+
+
+def test_failed_reply_keeps_what_was_posted(client):
+    root = SimpleNamespace(uri="at://p/0", cid="cid0")
+    client.client.send_post.side_effect = [root, RuntimeError("down")]
+    published = client.publish_thread([Post([Segment(t)]) for t in "abc"])
+    assert published == [root]

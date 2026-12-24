@@ -5,7 +5,7 @@ What gets posted to Bluesky, and how.
 | Post | When | Links to |
 | --- | --- | --- |
 | **New Ocean** | As soon as a vehicle's first sighting is confirmed | The Ocean's page, plus the contributor's if they have no Bluesky handle |
-| **Daily recap** | 9 AM ET, for the previous day | `/feed` card, contributor pages |
+| **Daily recap** | 9 AM ET, for the previous day; spotters that don't fit continue in replies | `/feed` card, contributor pages |
 | **TLC update** | Noon ET, if Oceans were added or retired since the last snapshot | `/vehicles` card, each Ocean's page |
 
 Oceans already on the road at the first TLC import (Dec 4, 2025) have no known
@@ -32,11 +32,11 @@ since the last 🌊
 ```
 
 ```
-📅 Wednesday, Dec 2
+📅 Oceans of NYC - day 384
 13 sightings from 2 spotters, 1 new Ocean
 
-@spotter.bsky.social 12 | 🌊 1 new | 🎖️ 50 Club
-Andy 1
+12 x @spotter.bsky.social, 🌊 1 new | 🎖️ 50 Club
+1 x Andy
 
 📈 95.1% ██▰▰▰▰▰▱▱▱▱▱ (97 of 2,000 left)
 ```

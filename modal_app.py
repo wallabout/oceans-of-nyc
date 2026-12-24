@@ -560,7 +560,7 @@ def post_daily_update(kind: str | None = None, dry_run: bool = False):
         if not contributors:
             print(f"✓ No sightings on {post_date}; nothing to recap")
             return {"posted": False, "message": "No sightings"}
-        post = compose_daily_recap(post_date, contributors, db.get_ocean_progress())
+        thread = compose_daily_recap(post_date, contributors, db.get_ocean_progress())
     else:
         post_date = now.date()
         changes = db.get_tlc_changes()
@@ -574,9 +574,10 @@ def post_daily_update(kind: str | None = None, dry_run: bool = False):
         if max(len(added), len(retired)) > MAX_DAILY_TLC_CHANGES:
             print(f"⚠️ {len(added)} added, {len(retired)} retired: bad TLC export? Skipping")
             return {"posted": False, "message": "Implausible TLC changes"}
-        post = compose_tlc_update(added, retired, db.get_ocean_progress())
+        thread = [compose_tlc_update(added, retired, db.get_ocean_progress())]
 
-    print(f"\n{post.text}\n")
+    for post in thread:
+        print(f"\n{post.text}\n")
     if dry_run:
         return {"posted": False, "message": "Dry run"}
 
@@ -585,14 +586,16 @@ def post_daily_update(kind: str | None = None, dry_run: bool = False):
         return {"posted": False, "message": "Already posted"}
 
     try:
-        response = BlueskyClient().publish(post)
+        published = BlueskyClient().publish_thread(thread)
     except Exception:
         db.finish_daily_post(kind, post_date, None)
         raise
 
-    db.finish_daily_post(kind, post_date, response.uri)
-    print(f"✓ Posted {kind} for {post_date}: {response.uri}")
-    return {"posted": True, "uri": response.uri}
+    # Once the first post is out, the day counts as posted even if a reply failed
+    uri = published[0].uri
+    db.finish_daily_post(kind, post_date, uri)
+    print(f"✓ Posted {kind} for {post_date} ({len(published)} of {len(thread)} posts): {uri}")
+    return {"posted": True, "uri": uri, "posts": len(published)}
 
 
 @app.function(

@@ -12,6 +12,9 @@ from badges.definitions import BADGE_BY_NAME
 
 SITE_URL = "https://oceansofnyc.com"
 
+# Day 1 of the hunt: the date of the first sighting in the database.
+PROJECT_START = date(2025, 12, 5)
+
 # Bluesky's limit is 300 graphemes. len() counts code points, which is never
 # fewer than the graphemes, so staying under it with len() is always safe.
 MAX_POST_LENGTH = 300
@@ -202,9 +205,17 @@ def compose_first_sighting(sighting: dict, progress: dict) -> Post:
     return Post(segments)
 
 
-def compose_daily_recap(day: date, contributors: Sequence[dict], progress: dict) -> Post:
+def project_day(day: date) -> int:
+    """Which day of the hunt this is: PROJECT_START is day 1."""
+    return (day - PROJECT_START).days + 1
+
+
+def compose_daily_recap(day: date, contributors: Sequence[dict], progress: dict) -> list[Post]:
     """
     Sum up a day: who contributed, how much, and the badges they earned.
+
+    Returns a thread: the first post has the summary, the countdown and as many
+    contributors as fit; the rest continue in replies, so nobody is left out.
 
     Args:
         day: The day being summed up
@@ -214,44 +225,42 @@ def compose_daily_recap(day: date, contributors: Sequence[dict], progress: dict)
     """
     sightings = sum(c["sighting_count"] for c in contributors)
     finds = sum(c["first_sighting_count"] for c in contributors)
-    header = (
-        f"📅 {day:%A, %b} {day.day}\n"
+    header = Segment(
+        f"📅 Oceans of NYC - day {project_day(day):,}\n"
         f"{plural(sightings, 'sighting')} from {plural(len(contributors), 'spotter')}, "
         f"{plural(finds, 'new Ocean') if finds else 'no new Oceans'}\n"
     )
-    footer = f"\n\n{progress_text(progress['found'], progress['total'])}"
+    footer = Segment(f"\n\n{progress_text(progress['found'], progress['total'])}")
     card = LinkCard(
         url=f"{SITE_URL}/feed",
         title="See every sighting | Oceans of NYC",
         description="Photos of all the Oceans spotted around the city, newest first.",
     )
 
-    def line(c: dict) -> list[Segment]:
+    def line(c: dict, first: bool = False) -> list[Segment]:
         extras = [f"🌊 {c['first_sighting_count']} new"] if c["first_sighting_count"] else []
         extras += badge_labels(c["badges"])
         return [
-            Segment("\n"),
+            Segment(f"{'' if first else chr(10)}{c['sighting_count']:,} x "),
             contributor_segment(c["contributor_id"], c["preferred_name"], c["bluesky_handle"]),
-            Segment(f" {c['sighting_count']:,}" + "".join(f" | {e}" for e in extras)),
+            *([Segment(", " + " | ".join(extras))] if extras else []),
         ]
 
-    # When it doesn't all fit, contributors with a badge or a new Ocean keep
-    # their line first. Those shown still appear busiest first.
-    priority = sorted(
-        range(len(contributors)),
-        key=lambda i: not (contributors[i]["badges"] or contributors[i]["first_sighting_count"]),
-    )
+    def length(segments: list[Segment]) -> int:
+        return sum(len(s.text) for s in segments)
 
-    def build(shown: int) -> Post:
-        segments = [Segment(header)]
-        for i in sorted(priority[:shown]):
-            segments += line(contributors[i])
-        hidden = len(contributors) - shown
-        if hidden:
-            segments.append(Segment(f"\n+ {hidden} more" if shown else ""))
-        return Post([*segments, Segment(footer)], card)
+    remaining = list(contributors)
+    lines: list[Segment] = [header]
+    while remaining and length([*lines, *line(remaining[0]), footer]) <= MAX_POST_LENGTH:
+        lines += line(remaining.pop(0))
+    thread = [Post([*lines, footer], card)]
 
-    return _longest_fit(build, len(contributors))
+    while remaining:
+        lines = line(remaining.pop(0), first=True)
+        while remaining and length([*lines, *line(remaining[0])]) <= MAX_POST_LENGTH:
+            lines += line(remaining.pop(0))
+        thread.append(Post(lines))
+    return thread
 
 
 def compose_tlc_update(added: Sequence[dict], retired: Sequence[dict], progress: dict) -> Post:
