@@ -238,13 +238,26 @@ def compose_daily_recap(day: date, contributors: Sequence[dict], progress: dict)
     )
 
     def line(c: dict, first: bool = False) -> list[Segment]:
-        extras = [f"🌊 {c['first_sighting_count']} new"] if c["first_sighting_count"] else []
-        extras += badge_labels(c["badges"])
-        return [
-            Segment(f"{'' if first else chr(10)}{c['sighting_count']:,} x "),
-            contributor_segment(c["contributor_id"], c["preferred_name"], c["bluesky_handle"]),
-            *([Segment(", " + " | ".join(extras))] if extras else []),
-        ]
+        finds = [f"🌊 {c['first_sighting_count']} new"] if c["first_sighting_count"] else []
+        badges = badge_labels(c["badges"])
+
+        def build(shown: int) -> Post:
+            hidden = len(badges) - shown
+            extras = finds + badges[:shown]
+            if hidden:
+                extras.append(f"+ {plural(hidden, 'more badge')}")
+            return Post(
+                [
+                    Segment(f"{'' if first else chr(10)}{c['sighting_count']:,} x "),
+                    contributor_segment(
+                        c["contributor_id"], c["preferred_name"], c["bluesky_handle"]
+                    ),
+                    *([Segment(", " + " | ".join(extras))] if extras else []),
+                ]
+            )
+
+        # A big first day can earn more badges than fit in a whole post
+        return _longest_fit(build, len(badges)).segments
 
     def length(segments: list[Segment]) -> int:
         return sum(len(s.text) for s in segments)
